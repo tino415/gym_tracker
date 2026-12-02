@@ -543,7 +543,9 @@ void main() {
           'name': 'Bench press',
           'kind': 'reps',
           'muscles': ['Chest', 'Triceps'],
-          'parameters': ['Incline'],
+          'parameters': [
+            {'name': 'Incline', 'kind': 'number'},
+          ],
         });
       },
     );

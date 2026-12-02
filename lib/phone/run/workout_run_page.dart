@@ -274,8 +274,11 @@ class _WorkoutRunPageState extends ConsumerState<WorkoutRunPage>
   // --- Targets & last-time reference --------------------------------------
 
   void _loadCurrentSetTargets() {
+    _loadCurrentSetValues();
     unawaited(_refreshLastCompletion());
+  }
 
+  void _loadCurrentSetValues() {
     final set = _currentSet;
     if (set == null) return;
     final ws = set.workoutSet;
@@ -309,6 +312,11 @@ class _WorkoutRunPageState extends ConsumerState<WorkoutRunPage>
           exerciseId: exerciseId,
           setIndex: _setIdx,
           excludeWorkoutId: workoutId,
+          difficulty: DifficultyValues.of(
+            ex!.workoutExercise.params,
+            weightKg: _weightKg,
+            values: _paramValues,
+          ),
         );
     // A slower earlier request must not overwrite a newer answer.
     if (!mounted || token != _lastCompletionToken) return;
@@ -881,10 +889,10 @@ class _WorkoutRunPageState extends ConsumerState<WorkoutRunPage>
           value: context.l10n.commonWeightKg(
             formatWeight(_weightKg, locale: _locale),
           ),
-          onMinus: _weightKg >= 2.5
-              ? () => setState(() => _weightKg -= 2.5)
+          onMinus: _weightKg >= _weightStep
+              ? () => _stepWeight(-_weightStep)
               : null,
-          onPlus: () => setState(() => _weightKg += 2.5),
+          onPlus: () => _stepWeight(_weightStep),
         ),
         ..._buildParamControls(),
       ];
@@ -894,25 +902,44 @@ class _WorkoutRunPageState extends ConsumerState<WorkoutRunPage>
     return [
       for (final p in params.custom) ...[
         const SizedBox(height: 12),
-        _Stepper(
-          label: p.name,
-          value: _paramValues[p.id] == null
-              ? '—'
-              : formatParamValue(_paramValues[p.id]!),
-          onMinus: (_paramValues[p.id] ?? 0) > 0
-              ? () => _stepParam(p.id, -1)
-              : null,
-          onPlus: () => _stepParam(p.id, 1),
-        ),
+        if (p.isChoice)
+          _ChoicePicker(
+            param: p,
+            value: _paramValues[p.id],
+            onChanged: (v) => _changeParam(p.id, v),
+          )
+        else
+          _Stepper(
+            label: p.name,
+            value: _paramValues[p.id] == null
+                ? '—'
+                : formatParamValue(_paramValues[p.id]!),
+            onMinus: (_paramValues[p.id] ?? 0) > 0
+                ? () => _stepParam(p.id, -1)
+                : null,
+            onPlus: () => _stepParam(p.id, 1),
+          ),
       ],
     ];
   }
 
-  void _stepParam(String id, int direction) => setState(() {
+  static const _weightStep = 2.5;
+
+  void _stepWeight(double delta) {
+    setState(() => _weightKg += delta);
+    unawaited(_refreshLastCompletion());
+  }
+
+  void _stepParam(String id, int direction) {
     final current = _paramValues[id];
     final next = (current ?? 0) + direction * paramStep(current);
-    _paramValues = {..._paramValues, id: next < 0 ? 0 : next};
-  });
+    _changeParam(id, next < 0 ? 0 : next);
+  }
+
+  void _changeParam(String id, double value) {
+    setState(() => _paramValues = {..._paramValues, id: value});
+    unawaited(_refreshLastCompletion());
+  }
 
   List<Widget> _buildTimeControls() => [
         Center(
@@ -949,10 +976,10 @@ class _WorkoutRunPageState extends ConsumerState<WorkoutRunPage>
           value: context.l10n.commonWeightKg(
             formatWeight(_weightKg, locale: _locale),
           ),
-          onMinus: _weightKg >= 2.5
-              ? () => setState(() => _weightKg -= 2.5)
+          onMinus: _weightKg >= _weightStep
+              ? () => _stepWeight(-_weightStep)
               : null,
-          onPlus: () => setState(() => _weightKg += 2.5),
+          onPlus: () => _stepWeight(_weightStep),
         ),
         ..._buildParamControls(),
       ];
@@ -1172,6 +1199,48 @@ class _SetChip extends StatelessWidget {
             ? Icon(Icons.check, size: 18, color: fg)
             : Text('$index', style: TextStyle(color: fg)),
       ),
+    );
+  }
+}
+
+class _ChoicePicker extends StatelessWidget {
+  const _ChoicePicker({
+    required this.param,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final CustomParam param;
+  final double? value;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final picked = value == null ? null : param.optionWithId(value!);
+    return Row(
+      children: [
+        SizedBox(
+          width: 72,
+          child: Text(param.name, style: theme.textTheme.bodyLarge),
+        ),
+        Expanded(
+          child: Center(
+            child: DropdownButton<int>(
+              value: picked?.id,
+              hint: const Text('—'),
+              items: [
+                for (final o in param.options)
+                  if (!o.removed || o.id == picked?.id)
+                    DropdownMenuItem(value: o.id, child: Text(o.name)),
+              ],
+              onChanged: (id) {
+                if (id != null) onChanged(id.toDouble());
+              },
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

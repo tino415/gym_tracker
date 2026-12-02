@@ -346,5 +346,15 @@
   "paramsSwipePage": "Stránka po potiahnutí",
   "paramsMore": "Viac",
   "paramsRemove": "Odstrániť parameter",
-  "paramsValueOptional": "{name} (voliteľné)"
+  "paramsValueOptional": "{name} (voliteľné)",
+  "paramsDifficulty": "Náročnosť",
+  "paramsDifficultyHint": "„Naposledy“ ukazuje, čo ste urobili pri rovnakých hodnotách parametrov náročnosti.",
+  "paramsNew": "Nový parameter",
+  "paramsEdit": "Upraviť parameter",
+  "paramsKindNumber": "Číslo",
+  "paramsKindChoice": "Výber",
+  "paramsChoiceSummary": "Výber: {options}",
+  "paramsOption": "Možnosť",
+  "paramsAddOption": "Pridať možnosť",
+  "paramsRemoveOption": "Odstrániť možnosť"
 }

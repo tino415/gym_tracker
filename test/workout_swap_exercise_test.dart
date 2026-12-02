@@ -89,6 +89,7 @@ void main() {
             exerciseId: exerciseId,
             setIndex: 0,
             excludeWorkoutId: 'another workout',
+            difficulty: DifficultyValues.none,
           );
       expect((await lastOf(replacement.syncId))?.workoutId, w.syncId);
       expect(await lastOf(bench), null);

@@ -1048,5 +1048,22 @@
         "type": "String"
       }
     }
-  }
+  },
+  "paramsDifficulty": "Difficulty",
+  "paramsDifficultyHint": "\"Last\" shows what you did at the same values of the Difficulty parameters.",
+  "paramsNew": "New parameter",
+  "paramsEdit": "Edit parameter",
+  "paramsKindNumber": "Number",
+  "paramsKindChoice": "Choice",
+  "paramsChoiceSummary": "Choice: {options}",
+  "@paramsChoiceSummary": {
+    "placeholders": {
+      "options": {
+        "type": "String"
+      }
+    }
+  },
+  "paramsOption": "Option",
+  "paramsAddOption": "Add option",
+  "paramsRemoveOption": "Remove option"
 }

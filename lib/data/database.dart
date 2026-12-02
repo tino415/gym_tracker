@@ -1733,13 +1733,14 @@ class AppDatabase extends _$AppDatabase {
         .get();
   }
 
-  /// Most recent completion of [exerciseId] at [setIndex], from any *finished*
-  /// workout other than [excludeWorkoutId]. Used by the watch run page to show
-  /// "Last: 8 × 80 kg" alongside the current set's targets.
+  /// What "Last" shows for set [setIndex] of [exerciseId]: a completion from a
+  /// *finished* workout other than [excludeWorkoutId], logged at the same
+  /// values of every Difficulty parameter, as [DifficultyValues.lastOf] picks.
   Future<SetCompletion?> lastCompletionForExerciseAtSetIndex({
     required String exerciseId,
     required int setIndex,
     required String excludeWorkoutId,
+    required DifficultyValues difficulty,
   }) async {
     final query =
         select(setCompletions).join([
@@ -1757,14 +1758,24 @@ class AppDatabase extends _$AppDatabase {
             ),
           ])
           ..where(workoutExercises.exerciseId.equals(exerciseId))
-          ..where(workoutSets.setIndex.equals(setIndex))
           ..where(workouts.syncId.equals(excludeWorkoutId).not())
           ..where(workouts.endedAt.isNotNull())
           ..where(workouts.deletedAt.isNull())
-          ..orderBy([OrderingTerm(expression: workouts.startedAt, mode: OrderingMode.desc)])
-          ..limit(1);
-    final row = await query.getSingleOrNull();
-    return row?.readTable(setCompletions);
+          ..orderBy([
+            OrderingTerm.desc(workouts.startedAt),
+            OrderingTerm.asc(workoutExercises.orderIndex),
+            OrderingTerm.asc(workoutSets.setIndex),
+          ]);
+    final rows = await query.get();
+    return difficulty.lastOf([
+      for (final row in rows)
+        (
+          setIndex: row.readTable(workoutSets).setIndex,
+          weightKg: row.readTable(setCompletions).actualWeightKg,
+          params: row.readTable(setCompletions).actualParams,
+          completion: row.readTable(setCompletions),
+        ),
+    ], setIndex: setIndex);
   }
 
   /// Sets in [workoutId] whose actuals strictly beat the routine's current

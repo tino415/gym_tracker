@@ -63,11 +63,16 @@ class _SetEditorDialogState extends State<SetEditorDialog> {
       TextEditingController(text: widget.initialSeconds?.toString() ?? '30');
   late final Map<String, TextEditingController> _paramFields = {
     for (final p in widget.params)
-      p.id: TextEditingController(
+      if (!p.isChoice)
+        p.id: TextEditingController(
         text: widget.initialParams?[p.id] == null
             ? ''
             : formatParamValue(widget.initialParams![p.id]!),
       ),
+  };
+  late final Map<String, double?> _choices = {
+    for (final p in widget.params)
+      if (p.isChoice) p.id: widget.initialParams?[p.id],
   };
   final _firstFocus = FocusNode();
   bool _busy = false;
@@ -91,6 +96,7 @@ class _SetEditorDialogState extends State<SetEditorDialog> {
   ParamValues? _readParams() {
     final values = {
       for (final e in _paramFields.entries) e.key: ?parseDecimal(e.value.text),
+      for (final e in _choices.entries) e.key: ?e.value,
     };
     return values.isEmpty ? null : values;
   }
@@ -191,11 +197,19 @@ class _SetEditorDialogState extends State<SetEditorDialog> {
               ]),
           for (final p in widget.params) ...[
             const SizedBox(height: 8),
-            _field(
-              _paramFields[p.id]!,
-              label: context.l10n.paramsValueOptional(p.name),
-              decimal: true,
-            ),
+            if (p.isChoice)
+              ChoiceParamField(
+                param: p,
+                value: _choices[p.id],
+                enabled: !_busy,
+                onChanged: (v) => setState(() => _choices[p.id] = v),
+              )
+            else
+              _field(
+                _paramFields[p.id]!,
+                label: context.l10n.paramsValueOptional(p.name),
+                decimal: true,
+              ),
           ],
         ],
       ),
@@ -220,6 +234,41 @@ class _SetEditorDialogState extends State<SetEditorDialog> {
                 child: Text(context.l10n.routineSetSaveAndAdd),
               ),
             ],
+    );
+  }
+}
+
+/// A Choice parameter's value in a form: its options, plus "—" for none. An
+/// option removed since it was picked stays listed while it is the value.
+class ChoiceParamField extends StatelessWidget {
+  const ChoiceParamField({
+    super.key,
+    required this.param,
+    required this.value,
+    required this.onChanged,
+    this.enabled = true,
+  });
+
+  final CustomParam param;
+  final double? value;
+  final ValueChanged<double?> onChanged;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final picked = value == null ? null : param.optionWithId(value!);
+    return DropdownButtonFormField<int?>(
+      initialValue: picked?.id,
+      decoration: InputDecoration(
+        labelText: context.l10n.paramsValueOptional(param.name),
+      ),
+      items: [
+        const DropdownMenuItem(value: null, child: Text('—')),
+        for (final o in param.options)
+          if (!o.removed || o.id == picked?.id)
+            DropdownMenuItem(value: o.id, child: Text(o.name)),
+      ],
+      onChanged: enabled ? (id) => onChanged(id?.toDouble()) : null,
     );
   }
 }

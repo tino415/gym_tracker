@@ -66,6 +66,16 @@ Future<void> seedDemoData({
   final bike = await exercise('Stationary bike', kind: exerciseKindTime);
   await exercises.setExerciseParams(bike, const [
     CustomParam(id: 'level', name: 'Level'),
+    CustomParam(
+      id: 'intensity',
+      name: 'Intensity',
+      isDifficulty: true,
+      kind: ParamKind.choice,
+      options: [
+        ParamOption(id: 1, name: 'Performance'),
+        ParamOption(id: 2, name: 'Recovery'),
+      ],
+    ),
     WeightEntry(),
   ]);
 
@@ -86,4 +96,20 @@ Future<void> seedDemoData({
   await slot(core.syncId, legRaise, sets: 3, reps: 12, restSeconds: 30);
   await slot(core.syncId, bike,
       sets: 1, seconds: 600, targetParams: {'level': 8}, restSeconds: 30);
+
+  // Two entries of one exercise told apart by a Difficulty parameter, so
+  // "Last" on each shows its own intensity's history.
+  final intervals = await routines.createRoutine('Demo 4x4');
+  await slot(intervals.syncId, bike,
+      sets: 4,
+      seconds: 240,
+      targetParams: {'level': 12, 'intensity': 1},
+      restSeconds: 0,
+      circuitGroup: 2);
+  await slot(intervals.syncId, bike,
+      sets: 4,
+      seconds: 180,
+      targetParams: {'level': 4, 'intensity': 2},
+      restSeconds: 0,
+      circuitGroup: 2);
 }

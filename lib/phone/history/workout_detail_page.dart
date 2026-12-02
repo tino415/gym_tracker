@@ -8,6 +8,7 @@ import '../../data/database.dart';
 import '../../data/providers.dart';
 import '../../l10n/l10n.dart';
 import '../routines/exercise_picker.dart';
+import '../routines/set_editor_dialog.dart' show ChoiceParamField;
 import '../circuit_units.dart';
 import '../number_format.dart';
 
@@ -981,9 +982,14 @@ Future<(int?, double?, int?, ParamValues?)?> _showSetEditDialog(
   required ParamValues? paramValues,
   required String title,
 }) async {
+  final choices = <String, double?>{
+    for (final p in params.custom)
+      if (p.isChoice) p.id: paramValues?[p.id],
+  };
   final paramControllers = {
     for (final p in params.custom)
-      p.id: TextEditingController(
+      if (!p.isChoice)
+        p.id: TextEditingController(
         text: paramValues?[p.id] == null
             ? ''
             : formatParamValue(paramValues![p.id]!),
@@ -1052,15 +1058,22 @@ Future<(int?, double?, int?, ParamValues?)?> _showSetEditDialog(
               ]),
           for (final p in params.custom) ...[
             const SizedBox(height: 8),
-            TextField(
-              controller: paramControllers[p.id],
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
+            if (p.isChoice)
+              ChoiceParamField(
+                param: p,
+                value: choices[p.id],
+                onChanged: (v) => choices[p.id] = v,
+              )
+            else
+              TextField(
+                controller: paramControllers[p.id],
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: InputDecoration(
+                  labelText: context.l10n.paramsValueOptional(p.name),
+                ),
               ),
-              decoration: InputDecoration(
-                labelText: context.l10n.paramsValueOptional(p.name),
-              ),
-            ),
           ],
         ],
       ),
@@ -1080,6 +1093,7 @@ Future<(int?, double?, int?, ParamValues?)?> _showSetEditDialog(
   final entered = {
     for (final e in paramControllers.entries)
       e.key: ?parseDecimal(e.value.text),
+    for (final e in choices.entries) e.key: ?e.value,
   };
   final extra = entered.isEmpty ? null : entered;
   if (kind == exerciseKindTime) {

@@ -127,14 +127,16 @@ abstract class WorkoutRepository {
   Stream<FullWorkout?> watchFullWorkout(String workoutId);
   Future<List<WorkoutImprovement>> findWorkoutImprovements(String workoutId);
 
-  /// What was last logged for [exerciseId] at [setIndex], ignoring
-  /// [excludeWorkoutId] (the live session) and any unfinished or tombstoned
-  /// workout. Null when the exercise has no history at that set index. The run
-  /// pages show it as a reference point next to the current set's target.
+  /// What was last logged for [exerciseId] at the [difficulty] values,
+  /// ignoring [excludeWorkoutId] (the live session) and any unfinished or
+  /// tombstoned workout: the newest set at [setIndex], else the newest at any
+  /// set number. Null when no set was logged at those values. The run pages
+  /// show it as a reference point next to the current set's target.
   Future<SetCompletion?> lastCompletionForExerciseAtSetIndex({
     required String exerciseId,
     required int setIndex,
     required String excludeWorkoutId,
+    required DifficultyValues difficulty,
   });
 
   // History-editing mutations

@@ -488,13 +488,22 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
       exerciseId: eid,
       setIndex: _setIdx,
       excludeWorkoutId: wid,
+      difficulty: DifficultyValues.of(
+        _currentParamOrder(),
+        weightKg: _weightKg,
+        values: _paramValues,
+      ),
     );
     if (!mounted || token != _lastCompletionToken) return;
     setState(() => _lastCompletion = r);
   }
 
   void _loadCurrentSetTargets() {
+    _loadCurrentSetValues();
     unawaited(_refreshLastCompletion());
+  }
+
+  void _loadCurrentSetValues() {
     final kind = _currentKind();
     final completion = _currentCompletion();
     if (_snapshot != null) {
@@ -646,11 +655,13 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
   void _changeWeight(double weightKg) {
     setState(() => _weightKg = weightKg);
     _saveCorrectionToCompletion();
+    unawaited(_refreshLastCompletion());
   }
 
   void _changeParam(String id, double value) {
     setState(() => _paramValues = {..._paramValues, id: value});
     _saveCorrectionToCompletion();
+    unawaited(_refreshLastCompletion());
   }
 
   void _saveCorrectionToCompletion() {
@@ -1281,6 +1292,8 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
         label: Text(
           _paramValues[param.id] == null
               ? '${param.name} —'
+              : param.isChoice
+              ? param.format(_paramValues[param.id]!)
               : '${formatParamValue(_paramValues[param.id]!)} ${param.name}',
         ),
       ),

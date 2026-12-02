@@ -222,10 +222,12 @@ class DriftWorkoutRepository implements WorkoutRepository {
     required String exerciseId,
     required int setIndex,
     required String excludeWorkoutId,
+    required DifficultyValues difficulty,
   }) => _db.lastCompletionForExerciseAtSetIndex(
     exerciseId: exerciseId,
     setIndex: setIndex,
     excludeWorkoutId: excludeWorkoutId,
+    difficulty: difficulty,
   );
 
   @override

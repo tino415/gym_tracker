@@ -1309,9 +1309,14 @@ void main() {
         ],
       );
       final dumbbell = await db.createExercise('Dumbbell press');
-      await db.addRoutineExerciseAlternative(
+      final alternative = await db.addRoutineExerciseAlternative(
         routineExerciseId: routine.exercises.single.routineExercise.syncId,
         exerciseId: dumbbell.syncId,
+      );
+      await db.addAlternativePlannedSet(
+        alternativeId: alternative.syncId,
+        targetReps: 8,
+        targetWeightKg: 30,
       );
       await _finishPastWorkout(db, routine, reps: 5, weight: 60);
       await _finishPastWorkout(
@@ -1338,6 +1343,53 @@ void main() {
       expect(find.text('Last: 8 × 30 kg'), findsOneWidget);
     });
   });
+
+  group('Watch run page — Last at the Difficulty values', () {
+    testWidgets('editing weight from 80 to 85 changes Last to the 85 kg value',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final routine = await _seedRoutine(
+        db,
+        name: 'Push',
+        exercises: const [
+          _ExerciseFixture(
+            name: 'Bench',
+            sets: [_SetFixture(reps: 5, weight: 80)],
+          ),
+        ],
+      );
+      await _finishPastWorkout(
+        db,
+        routine,
+        reps: 6,
+        weight: 80,
+        startedAt: DateTime(2026, 11, 1),
+      );
+      await _finishPastWorkout(
+        db,
+        routine,
+        reps: 4,
+        weight: 85,
+        startedAt: DateTime(2026, 11, 8),
+      );
+
+      await _pumpRun(tester, db: db, routine: routine);
+      await tester.tap(find.widgetWithText(FilledButton, 'Start'));
+      await tester.pumpAndSettle();
+      expect(find.text('Last: 6 × 80 kg'), findsOneWidget);
+
+      await editValue(
+        tester,
+        find.widgetWithText(ActionChip, '80 kg'),
+        times: 2,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(ActionChip, '85 kg'), findsOneWidget);
+      expect(find.text('Last: 4 × 85 kg'), findsOneWidget);
+    });
+  });
 }
 
 Future<void> _openListAndTapFinish(WidgetTester tester) async {
@@ -1356,6 +1408,7 @@ Future<void> _finishPastWorkout(
   String? swapTo,
   required int reps,
   required double weight,
+  DateTime? startedAt,
 }) async {
   final workout = await db.startWorkout(routine.routine.syncId);
   final slot = (await db.loadFullWorkout(workout.syncId))!.exercises.single;
@@ -1372,4 +1425,11 @@ Future<void> _finishPastWorkout(
     actualWeightKg: weight,
   );
   await db.finishWorkout(workout.syncId);
+  if (startedAt != null) {
+    await db.updateWorkoutTimes(
+      workoutId: workout.syncId,
+      startedAt: startedAt,
+      endedAt: startedAt.add(const Duration(hours: 1)),
+    );
+  }
 }

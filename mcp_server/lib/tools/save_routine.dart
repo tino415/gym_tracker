@@ -54,7 +54,9 @@ final _setSchema = JsonSchema.object(
     'weightKg': JsonSchema.number(),
     'seconds': JsonSchema.integer(description: 'For a time exercise.'),
     'parameters': JsonSchema.object(
-      description: "Values of the exercise's custom parameters, by name.",
+      description:
+          "Values of the exercise's custom parameters, by name: a number, "
+          'or for a choice parameter the name of one of its options.',
     ),
   },
 );
@@ -773,7 +775,7 @@ class _SetDraft {
   final int? reps;
   final double? weightKg;
   final int? seconds;
-  final Map<String, double> parameters;
+  final Map<String, Object> parameters;
 
   PlannedSetDto toDto(
     _Exercise exercise, {
@@ -802,16 +804,31 @@ class _SetDraft {
   }
 
   ParamValues? _parameterIds(_Exercise exercise) {
-    final byName = {for (final p in exercise.params.custom) p.name: p.id};
+    final byName = {for (final p in exercise.params.custom) p.name: p};
     final values = <String, double>{};
     for (final MapEntry(:key, :value) in parameters.entries) {
-      final id = byName[key];
-      if (id == null) {
+      final param = byName[key];
+      if (param == null) {
         throw ToolRefusal('${exercise.name} has no parameter $key.');
       }
-      values[id] = value;
+      values[param.id] = _storedValue(param, value);
     }
     return values.isEmpty ? null : values;
+  }
+
+  double _storedValue(CustomParam param, Object value) {
+    if (!param.isChoice) {
+      if (value is double) return value;
+      throw ToolRefusal('The parameter ${param.name} must be a number.');
+    }
+    final option = value is String ? param.optionNamed(value) : null;
+    if (option == null) {
+      final names = param.pickableOptions.map((o) => o.name).join(', ');
+      throw ToolRefusal(
+        'The parameter ${param.name} must be one of: $names.',
+      );
+    }
+    return option.id.toDouble();
   }
 }
 
@@ -885,7 +902,8 @@ double? _weight(Object? json) {
   throw ToolRefusal('weightKg must be from 0 to 1000.');
 }
 
-double _parameterValue(String name, Object? json) {
+Object _parameterValue(String name, Object? json) {
   if (json is num && json.isFinite) return json.toDouble();
-  throw ToolRefusal('The parameter $name must be a number.');
+  if (json is String) return json;
+  throw ToolRefusal('The parameter $name must be a number or an option name.');
 }
