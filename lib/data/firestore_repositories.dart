@@ -1262,29 +1262,49 @@ class FirestoreWorkoutRepository implements WorkoutRepository {
     required String exerciseId,
     required int setIndex,
     required String excludeWorkoutId,
+    required DifficultyValues difficulty,
   }) async {
     final snap = await _col
         .orderBy('startedAtMs', descending: true)
         .limit(_lastCompletionScanLimit)
         .get();
-    for (final doc in snap.docs) {
-      final dto = WorkoutDto.fromJson(doc.data());
-      if (dto.syncId == excludeWorkoutId) continue;
-      // Mirrors the Drift query: finished workouts only, tombstones excluded.
-      if (dto.endedAtMs == null || dto.deletedAtMs != null) continue;
-      final completionBySet = {
-        for (final c in dto.completions) c.workoutSetSyncId: c,
-      };
-      for (final we in dto.exercises) {
-        if (we.exerciseSyncId != exerciseId) continue;
-        for (final s in we.sets) {
-          if (s.setIndex != setIndex) continue;
-          final c = completionBySet[s.syncId];
-          if (c != null) return _completionRow(c, dto.syncId);
-        }
+    final finished = [
+      for (final doc in snap.docs) WorkoutDto.fromJson(doc.data()),
+    ].where(
+      (dto) =>
+          dto.syncId != excludeWorkoutId &&
+          dto.endedAtMs != null &&
+          dto.deletedAtMs == null,
+    );
+    return difficulty.lastOf([
+      for (final dto in finished) ..._pastSetsOf(dto, exerciseId),
+    ], setIndex: setIndex);
+  }
+
+  Iterable<PastSet<SetCompletion>> _pastSetsOf(
+    WorkoutDto dto,
+    String exerciseId,
+  ) sync* {
+    final completionBySet = {
+      for (final c in dto.completions) c.workoutSetSyncId: c,
+    };
+    final exercises =
+        dto.exercises.where((we) => we.exerciseSyncId == exerciseId).toList()
+          ..sort((a, b) => a.orderIndex.compareTo(b.orderIndex));
+    for (final we in exercises) {
+      final sets = [...we.sets]
+        ..sort((a, b) => a.setIndex.compareTo(b.setIndex));
+      for (final s in sets) {
+        final c = completionBySet[s.syncId];
+        if (c == null) continue;
+        yield (
+          setIndex: s.setIndex,
+          weightKg: c.actualWeightKg,
+          params: c.actualParams,
+          completion: _completionRow(c, dto.syncId),
+        );
       }
     }
-    return null;
   }
 
   /// Promote every outstanding improvement to its routine planned set (primary

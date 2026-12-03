@@ -1259,6 +1259,7 @@ void main() {
         exerciseId: bench.syncId,
         setIndex: 0,
         excludeWorkoutId: workout.syncId,
+        difficulty: DifficultyValues.none,
       );
       expect(r, isNull);
     });
@@ -1315,6 +1316,7 @@ void main() {
         exerciseId: bench.syncId,
         setIndex: 0,
         excludeWorkoutId: wC.syncId,
+        difficulty: DifficultyValues.none,
       );
       expect(r, isNotNull);
       expect(r!.actualReps, 7);
@@ -1347,6 +1349,7 @@ void main() {
         exerciseId: bench.syncId,
         setIndex: 0,
         excludeWorkoutId: w.syncId,
+        difficulty: DifficultyValues.none,
       );
       expect(r, isNull);
     });
@@ -1379,6 +1382,7 @@ void main() {
         exerciseId: bench.syncId,
         setIndex: 0,
         excludeWorkoutId: wOther.syncId,
+        difficulty: DifficultyValues.none,
       );
       expect(r, isNull);
     });
@@ -1422,11 +1426,13 @@ void main() {
         exerciseId: bench.syncId,
         setIndex: 0,
         excludeWorkoutId: wNext.syncId,
+        difficulty: DifficultyValues.none,
       );
       final r1 = await db.lastCompletionForExerciseAtSetIndex(
         exerciseId: bench.syncId,
         setIndex: 1,
         excludeWorkoutId: wNext.syncId,
+        difficulty: DifficultyValues.none,
       );
       expect(r0!.actualReps, 5);
       expect(r1!.actualReps, 4);
@@ -2127,6 +2133,7 @@ void main() {
           exerciseId: ex.syncId,
           setIndex: 0,
           excludeWorkoutId: current.syncId,
+          difficulty: DifficultyValues.none,
         ),
         isNotNull,
       );
@@ -2138,6 +2145,7 @@ void main() {
           exerciseId: ex.syncId,
           setIndex: 0,
           excludeWorkoutId: current.syncId,
+          difficulty: DifficultyValues.none,
         ),
         isNull,
       );

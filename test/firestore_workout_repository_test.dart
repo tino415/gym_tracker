@@ -1,7 +1,8 @@
 import 'package:drift/drift.dart' show Value;
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gym_tracker/data/database.dart' show SetCompletion;
+import 'package:gym_tracker/data/database.dart'
+    show DifficultyValues, SetCompletion;
 import 'package:gym_tracker/data/firestore_repositories.dart';
 
 void main() {
@@ -640,6 +641,7 @@ void main() {
           exerciseId: 'ex-we1',
           setIndex: setIndex,
           excludeWorkoutId: exclude,
+          difficulty: DifficultyValues.none,
         );
 
     test('returns the newest matching completion', () async {
@@ -683,16 +685,17 @@ void main() {
       expect((await lookup())?.actualReps, 5);
     });
 
-    test('null when the exercise has no history at that set index', () async {
+    test('falls back to any set number; null with no history', () async {
       await seedSession('w1', startedAtMs: 1000, repsBySetIndex: {0: 5});
 
       // Set 1 exists in the snapshot but was never completed.
-      expect(await lookup(setIndex: 1), isNull);
+      expect((await lookup(setIndex: 1))?.actualReps, 5);
       expect(
         await workouts.lastCompletionForExerciseAtSetIndex(
           exerciseId: 'ex-never-done',
           setIndex: 0,
           excludeWorkoutId: 'live',
+          difficulty: DifficultyValues.none,
         ),
         isNull,
       );

@@ -28,7 +28,15 @@ void registerFindExercises(McpServer server, ToolContext context) {
             'name': JsonSchema.string(),
             'kind': JsonSchema.string(),
             'muscles': JsonSchema.array(items: JsonSchema.string()),
-            'parameters': JsonSchema.array(items: JsonSchema.string()),
+            'parameters': JsonSchema.array(
+              items: JsonSchema.object(
+                properties: {
+                  'name': JsonSchema.string(),
+                  'kind': JsonSchema.string(enumValues: ['number', 'choice']),
+                  'options': JsonSchema.array(items: JsonSchema.string()),
+                },
+              ),
+            ),
           },
         ),
       ),
@@ -57,7 +65,9 @@ void registerFindExercises(McpServer server, ToolContext context) {
                 'name': e.name,
                 'kind': e.kind,
                 'muscles': muscleNames(e.muscleSyncIds),
-                'parameters': [for (final p in e.params.custom) p.name],
+                'parameters': [
+                  for (final p in e.params.custom) parameterJson(p),
+                ],
               },
           ],
         },
@@ -65,3 +75,10 @@ void registerFindExercises(McpServer server, ToolContext context) {
     },
   );
 }
+
+/// A Choice lists the option names a set may carry; removed ones are left out.
+Map<String, Object> parameterJson(CustomParam p) => {
+  'name': p.name,
+  'kind': p.kind.name,
+  if (p.isChoice) 'options': [for (final o in p.pickableOptions) o.name],
+};

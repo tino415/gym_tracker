@@ -3,6 +3,8 @@
 ## Watch run page lifecycle (`lib/watch/watch_run_page.dart`)
 Subscribes to `db.watchFullWorkout(workoutId)`. The listener has a `_initialLoadDone` gate: only the first emission seeds `_exerciseIdx`/`_setIdx` and calls `_loadCurrentSetTargets`. Subsequent emissions update the snapshot for badges but **must not** reload targets, otherwise concurrent DB writes (sync push, rename, completion toggle) would cancel any active rest/countdown timer. If you add new logic that reacts to snapshot changes, keep target reloads gated behind explicit user navigation, never the stream.
 
+"Last" follows the values on the face, not only the planned target: a weight or parameter edit refreshes it, and a token guard drops an answer that a newer request overtook. The match rule is in [the data model](data-model.md), item 6. A Choice parameter is picked from a list of its options (`WatchChoicePickerPage`), never stepped.
+
 ## Heart rate on the watch
 
 Capture is native and **must stay that way**. The screen is off through every

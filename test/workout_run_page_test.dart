@@ -433,32 +433,36 @@ void main() {
     await disposeTree(tester);
   });
 
-  testWidgets('last time actuals are shown for a repeated set', (tester) async {
+  testWidgets('last time shows the newest set at the current weight',
+      (tester) async {
     final r = await seedRoutine(
       name: 'Push',
       exercises: [
         (exercise: 'Bench', sets: [(8, 60.0)], group: null),
       ],
     );
-    // A finished session where the first set was done at a different weight.
-    final past = await db.startWorkout(r.syncId);
-    final pastFull = await db.loadFullWorkout(past.syncId);
-    await db.upsertSetCompletion(
-      workoutId: past.syncId,
-      workoutSetId: pastFull!.exercises.single.sets.first.workoutSet.syncId,
-      actualReps: 7,
-      actualWeightKg: 55,
-    );
-    await db.updateWorkoutTimes(
-      workoutId: past.syncId,
-      startedAt: DateTime(2026, 7, 1, 18),
-      endedAt: DateTime(2026, 7, 1, 19),
-    );
+    Future<void> finishPast(DateTime startedAt, int reps, double kg) async {
+      final past = await db.startWorkout(r.syncId);
+      final pastFull = await db.loadFullWorkout(past.syncId);
+      await db.upsertSetCompletion(
+        workoutId: past.syncId,
+        workoutSetId: pastFull!.exercises.single.sets.first.workoutSet.syncId,
+        actualReps: reps,
+        actualWeightKg: kg,
+      );
+      await db.updateWorkoutTimes(
+        workoutId: past.syncId,
+        startedAt: startedAt,
+        endedAt: startedAt.add(const Duration(hours: 1)),
+      );
+    }
+
+    await finishPast(DateTime(2026, 7, 1, 18), 7, 60);
+    await finishPast(DateTime(2026, 7, 8, 18), 9, 55);
 
     await pumpRun(tester, routineId: r.syncId);
 
-    expect(find.text('Last time  7 × 55 kg'), findsOneWidget);
-    // The target still drives the inputs; last time is a reference only.
+    expect(find.text('Last time  7 × 60 kg'), findsOneWidget);
     expect(find.text('Target  8 × 60 kg'), findsOneWidget);
     expect(find.text('60 kg'), findsOneWidget);
 

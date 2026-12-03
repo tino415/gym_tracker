@@ -30,15 +30,61 @@ Future<void> editParam(
   required double? value,
   required ValueChanged<double> onChanged,
 }) async {
-  final edited = await editSetValue<double>(
-    context,
-    value: value ?? 0,
-    step: paramStep(value),
-    min: 0,
-    formatter: formatParamValue,
-    unit: param.name,
-  );
+  final edited = await (param.isChoice
+      ? Navigator.of(context).push<double>(
+          MaterialPageRoute(
+            builder: (_) => WatchChoicePickerPage(param: param, value: value),
+          ),
+        )
+      : editSetValue<double>(
+          context,
+          value: value ?? 0,
+          step: paramStep(value),
+          min: 0,
+          formatter: formatParamValue,
+          unit: param.name,
+        ));
   if (edited != null) onChanged(edited);
+}
+
+/// A Choice parameter is picked from its options, never stepped. Pops the
+/// picked option's id.
+class WatchChoicePickerPage extends StatelessWidget {
+  const WatchChoicePickerPage({
+    super.key,
+    required this.param,
+    required this.value,
+  });
+
+  final CustomParam param;
+  final double? value;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      body: ListView(
+        padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 32),
+        children: [
+          for (final option in param.pickableOptions)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: FilledButton.tonal(
+                style: option.id == value
+                    ? FilledButton.styleFrom(
+                        backgroundColor: scheme.primary,
+                        foregroundColor: scheme.onPrimary,
+                      )
+                    : null,
+                onPressed: () =>
+                    Navigator.of(context).pop(option.id.toDouble()),
+                child: Text(option.name),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 /// The page right of the set face: every entry of the exercise's parameter
@@ -82,7 +128,7 @@ class WatchParamListPage extends StatelessWidget {
             CustomParam(:final id, :final name) => ListTile(
               title: Text(name),
               trailing: Text(
-                values[id] == null ? '—' : formatParamValue(values[id]!),
+                values[id] == null ? '—' : entry.format(values[id]!),
               ),
               onTap: () => editParam(
                 context,

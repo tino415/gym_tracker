@@ -78,6 +78,12 @@ shape and writes it in one `documents.commit`:
 - A kept `slotId` or `alternativeId` keeps its id and its set ids by position;
   alternatives left out of a kept slot keep their ids and sets, and take the
   library's exercise like the rest.
+- A set's `parameters` are keyed by name. A Number takes a number; a Choice
+  takes the name of one of its options, which is stored as the option's id and
+  read back as its name. An unknown name refuses; a removed option's name is
+  accepted, so a routine read with one saves back unchanged.
+  `find_exercises` lists each parameter with its kind and, for a Choice, its
+  options.
 - Circuits are adjacent and at least two, except a broken one the phone left
   (one member removed, or split by a reorder), which passes while the draft
   keeps exactly its stored members.

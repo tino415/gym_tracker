@@ -811,6 +811,103 @@ void main() {
     }
   });
 
+  group('a Choice parameter', () {
+    Future<({String uid, McpClient client})> withBike() async {
+      final uid = await emulators.createAccount();
+      await seedLibrary(uid);
+      await exercise(
+        uid,
+        'ex-bike',
+        'Bike',
+        kind: 'time',
+        params: [
+          {
+            'id': 'p-intensity',
+            'name': 'Intensity',
+            'difficulty': true,
+            'kind': 'choice',
+            'options': [
+              {'id': 1, 'name': 'Performance'},
+              {'id': 2, 'name': 'Recovery'},
+              {'id': 3, 'name': 'Sprint', 'removed': true},
+            ],
+          },
+          {'builtin': 'weight'},
+        ],
+      );
+      return (uid: uid, client: await connect(await serverFor(uid)));
+    }
+
+    Map<String, Object?> fourByFour(Object intensity) => {
+      'name': '4x4',
+      'exercises': [
+        {
+          'exerciseId': 'ex-bike',
+          'sets': [
+            {
+              'seconds': 240,
+              'parameters': {'Intensity': intensity},
+            },
+          ],
+        },
+      ],
+    };
+
+    test('is saved by option name and get_routine shows the name', () async {
+      final (:uid, :client) = await withBike();
+
+      final result = await save(client, fourByFour('Performance'));
+
+      expect(result.isError, isNot(true), reason: text(result));
+      final saved = RoutineTemplateDto.fromJson(
+        (await stored(uid, 'routines', 'id-1'))!,
+      );
+      expect(saved.exercises.single.plannedSets.single.targetParams, {
+        'p-intensity': 1.0,
+      });
+      final routine = await read(client, 'id-1');
+      final sets = ((routine['exercises'] as List).single as Map)['sets'];
+      expect(sets, [
+        {
+          'seconds': 240,
+          'parameters': {'Intensity': 'Performance'},
+        },
+      ]);
+    });
+
+
+    test('a removed option a set already holds saves back unchanged', () async {
+      final (:uid, :client) = await withBike();
+
+      final result = await save(client, fourByFour('Sprint'));
+
+      expect(result.isError, isNot(true), reason: text(result));
+      final saved = RoutineTemplateDto.fromJson(
+        (await stored(uid, 'routines', 'id-1'))!,
+      );
+      expect(saved.exercises.single.plannedSets.single.targetParams, {
+        'p-intensity': 3.0,
+      });
+    });
+    for (final (name, value) in [
+      ('an unknown option name', 'Warmup'),
+      ('a number', 1),
+    ]) {
+      test('refuses $name', () async {
+        final (:uid, :client) = await withBike();
+
+        final result = await save(client, fourByFour(value));
+
+        expect(result.isError, isTrue);
+        expect(
+          text(result),
+          'The parameter Intensity must be one of: Performance, Recovery.',
+        );
+        expect(await stored(uid, 'routines', 'id-1'), isNull);
+      });
+    }
+  });
+
   test('a read made before an exercise was renamed saves, and the routine takes the library\'s names, kept alternatives too', () async {
     final (:uid, :client) = await withPushDay();
     final draft = await read(client, 'id-1');
