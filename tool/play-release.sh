@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs on the host as llm: builds the phone and watch bundles from main in the
+# Runs on the host: builds the phone and watch bundles from main in the
 # main checkout's app container and uploads them to Play's internal tracks.
 #
 #   tool/play-release.sh [--dry-run]
@@ -34,12 +34,8 @@ main() {
   start_app_container
   bundles=$(mktemp -d)
   build_bundles "$bundles" "$phone_code" "$watch_code"
-  upload internal "$bundles/phone-release.aab"
-  upload wear:internal "$bundles/watch-release.aab" || {
-    echo "The phone bundle is on internal, the watch upload failed. Upload the built watch bundle with:" >&2
-    echo "  $tool_dir/play-upload.sh $key $package wear:internal $bundles/watch-release.aab" >&2
-    return 1
-  }
+  upload internal "$bundles/phone-release.aab" "$phone_code"
+  upload wear:internal "$bundles/watch-release.aab" "$watch_code"
   rm -r "$bundles"
 }
 
@@ -47,13 +43,13 @@ refuse_unless_clean_main() {
   local branch dirty
   branch=$(git symbolic-ref --short HEAD 2> /dev/null || echo "a detached HEAD")
   if [ "$branch" != main ]; then
-    echo "Refusing to release, the checkout is on $branch, not main"
+    echo "Refusing to release, the checkout is on $branch, not main" >&2
     return 1
   fi
   dirty=$(git status --porcelain --untracked-files=no)
   if [ -n "$dirty" ]; then
-    echo "Refusing to release, the checkout has changes:"
-    echo "$dirty"
+    echo "Refusing to release, the checkout has changes:" >&2
+    echo "$dirty" >&2
     return 1
   fi
 }
@@ -64,18 +60,26 @@ refuse_unless_ci_passed() {
     --json status,conclusion \
     --jq 'if length == 0 then "" else .[0] | "\(.status) \(.conclusion)" end')
   if [ "$ci" != "completed success" ]; then
-    echo "Refusing to release, CI on $head is: ${ci:-not run}"
+    echo "Refusing to release, CI on $head is: ${ci:-not run}" >&2
     return 1
   fi
 }
 
-pubspec_version_name() { sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml; }
+pubspec_version_name() {
+  local name
+  name=$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)
+  if ! grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$name"; then
+    echo "Refusing to release, pubspec.yaml's version: has no versionName like 1.2.3" >&2
+    return 1
+  fi
+  echo "$name"
+}
 
 refuse_when_on_play() {
   local version_name=$1 names
   names=$("$tool_dir/play-upload.sh" --release-names "$key" "$package")
   if grep -qxF "$version_name" <<<"$names"; then
-    echo "Refusing to release, $version_name is already on Play: bump version: in pubspec.yaml"
+    echo "Refusing to release, $version_name is already on Play: bump version: in pubspec.yaml" >&2
     return 1
   fi
 }
@@ -90,7 +94,7 @@ phone_version_code() {
 start_app_container() {
   export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
   [ -z "$(app_container)" ] || return 0
-  timeout 1800 dev-compose up -d
+  timeout 1800 dev-compose up -d --build
   if [ -z "$(app_container)" ]; then
     echo "The app container of $main_checkout did not start" >&2
     return 1
@@ -111,7 +115,16 @@ build_bundles() {
   cp "$bundle_dir/watch-release.aab" "$bundles/"
 }
 
-upload() { "$tool_dir/play-upload.sh" "$key" "$package" "$1" "$2"; }
+upload() {
+  local track=$1 bundle=$2 code=$3
+  "$tool_dir/play-upload.sh" "$key" "$package" "$track" "$bundle" && return
+  echo "The upload to $track failed. The built bundles stay in $(dirname "$bundle")." >&2
+  echo "If it committed versionCode $code as a draft, release that draft once its cert matches the pin:" >&2
+  echo "  $tool_dir/play-upload.sh --release-draft $key $package $track $code" >&2
+  echo "Otherwise upload the bundle again:" >&2
+  echo "  $tool_dir/play-upload.sh $key $package $track $bundle" >&2
+  return 1
+}
 
 main "$@"
 exit
