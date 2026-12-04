@@ -15,7 +15,7 @@ main_checkout=$(realpath "$(git -C "$tool_dir" rev-parse --path-format=absolute 
 bundle_dir=build/app/outputs/bundle/release
 
 main() {
-  local dry_run=false version_name phone_code watch_code bundles
+  local dry_run=false version_name phone_code watch_code
   case ${1:-} in
     "") ;;
     --dry-run) dry_run=true ;;
@@ -23,7 +23,10 @@ main() {
   esac
   cd "$main_checkout"
   refuse_unless_clean_main
-  git pull --rebase
+  if [ -z "${PLAY_RELEASE_PULLED:-}" ]; then
+    git pull --rebase
+    PLAY_RELEASE_PULLED=1 exec "$main_checkout/tool/play-release.sh" "$@"
+  fi
   refuse_unless_ci_passed "$(git rev-parse HEAD)"
   version_name=$(pubspec_version_name)
   refuse_when_on_play "$version_name"
@@ -33,10 +36,10 @@ main() {
   "$dry_run" && return
   start_app_container
   bundles=$(mktemp -d)
+  trap 'rm -r "$bundles"' EXIT
   build_bundles "$bundles" "$phone_code" "$watch_code"
   upload internal "$bundles/phone-release.aab" "$phone_code"
   upload wear:internal "$bundles/watch-release.aab" "$watch_code"
-  rm -r "$bundles"
 }
 
 refuse_unless_clean_main() {
@@ -46,7 +49,7 @@ refuse_unless_clean_main() {
     echo "Refusing to release, the checkout is on $branch, not main" >&2
     return 1
   fi
-  dirty=$(git status --porcelain --untracked-files=no)
+  dirty=$(git status --porcelain)
   if [ -n "$dirty" ]; then
     echo "Refusing to release, the checkout has changes:" >&2
     echo "$dirty" >&2
@@ -123,6 +126,7 @@ upload() {
   echo "  $tool_dir/play-upload.sh --release-draft $key $package $track $code" >&2
   echo "Otherwise upload the bundle again:" >&2
   echo "  $tool_dir/play-upload.sh $key $package $track $bundle" >&2
+  trap - EXIT
   return 1
 }
 
