@@ -24,6 +24,22 @@ void main() {
     expect(source, contains(RegExp(r'\?\?\s*\{\s*canvasKitForceCpuOnly:\s*true')));
   });
 
+  test('web bootstrap re-fires resize on a pixel-ratio change', () {
+    final source = bootstrap.readAsStringSync();
+
+    expect(source, contains("dispatchEvent(new Event('resize'))"));
+    expect(source, contains('matchMedia('));
+    expect(
+      source,
+      contains(r'matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)'),
+    );
+    expect(source, contains('\nwatchPixelRatio();\n'));
+    expect(
+      source,
+      contains("addEventListener('focus', remeasureIfPixelRatioChanged)"),
+    );
+  });
+
   test('web bootstrap keeps the template tokens the build substitutes', () {
     final source = bootstrap.readAsStringSync();
 

@@ -24,9 +24,31 @@ const rendererConfig = {
   stock: {},
 }[renderer] ?? { canvasKitForceCpuOnly: true };
 
+let measuredPixelRatio = window.devicePixelRatio;
+
+function remeasureIfPixelRatioChanged() {
+  if (window.devicePixelRatio === measuredPixelRatio) return;
+  measuredPixelRatio = window.devicePixelRatio;
+  (window.visualViewport ?? window).dispatchEvent(new Event('resize'));
+}
+
+function watchPixelRatio() {
+  matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener(
+    'change',
+    () => {
+      remeasureIfPixelRatioChanged();
+      watchPixelRatio();
+    },
+    { once: true },
+  );
+}
+
 _flutter.loader.load({
   serviceWorkerSettings: {
     serviceWorkerVersion: {{flutter_service_worker_version}}
   },
   config: rendererConfig,
 });
+
+watchPixelRatio();
+window.addEventListener('focus', remeasureIfPixelRatioChanged);

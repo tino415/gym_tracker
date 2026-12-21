@@ -48,6 +48,12 @@ renderer it wasn't built against, which is a candidate cause of the WebGL
 cross-context errors seen on desktop. `no-cache` is revalidation, not
 no-storage, so an unchanged `canvaskit.wasm` still costs a 304 and no bytes.
 
+**Moving between screens of different pixel ratio.** `flutter_bootstrap.js`
+dispatches `resize` on `visualViewport` when `devicePixelRatio` changes:
+full-page Flutter re-measures only on that event, which a Retina-to-external
+monitor move never fires, and the app otherwise draws into the top-left part of
+the window.
+
 Also: `web.app` and `firebaseapp.com` are separate *origins* of the same site, so
 each keeps its own worker and cache — clearing one leaves the other stale, and
 `just live-build` only ever checks `web.app`.
