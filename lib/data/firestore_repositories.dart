@@ -425,6 +425,7 @@ class FirestoreRoutineRepository implements RoutineRepository {
     deletedAt: dto.deletedAtMs == null
         ? null
         : DateTime.fromMillisecondsSinceEpoch(dto.deletedAtMs!),
+    suggestsNewTargets: dto.suggestsNewTargets,
   );
 
   /// Renders the name/kind the routine document embeds, deliberately — no join
@@ -598,15 +599,26 @@ class FirestoreRoutineRepository implements RoutineRepository {
   Future<void> _editRoutine(
     String routineId,
     void Function(Map<String, dynamic> data) mutate,
+  ) => _editRoutineIf(routineId, (m) {
+    mutate(m);
+    return true;
+  });
+
+  /// [_editRoutine] for a [mutate] that may refuse: when it returns false
+  /// nothing is written, and neither for a missing routine.
+  Future<bool> _editRoutineIf(
+    String routineId,
+    bool Function(Map<String, dynamic> data) mutate,
   ) async {
     final ref = _col.doc(routineId);
     final doc = await ref.get();
     final data = doc.data();
-    if (data == null) return;
+    if (data == null) return false;
     final m = Map<String, dynamic>.from(data);
-    mutate(m);
+    if (!mutate(m)) return false;
     m['version'] = ((m['version'] as num?)?.toInt() ?? 1) + 1;
     await ref.set(m);
+    return true;
   }
 
   /// Scan for the routine doc whose exercise tree [findAndMutate] recognises
@@ -668,12 +680,23 @@ class FirestoreRoutineRepository implements RoutineRepository {
   Future<void> renameRoutine(String id, String name) =>
       _editRoutine(id, (m) => m['name'] = name);
 
+  @override
+  Future<void> setSuggestsNewTargets(String routineId, bool value) =>
+      _editRoutine(routineId, (m) {
+        if (value) {
+          m.remove('suggestsNewTargets');
+        } else {
+          m['suggestsNewTargets'] = false;
+        }
+      });
+
   /// Soft-delete tombstone: mark deletedAtMs and drop the children (matching
   /// the Drift deleteRoutine), version-bumped so it wins by LWW.
   @override
   Future<void> deleteRoutine(String id) => _editRoutine(id, (m) {
     m['deletedAtMs'] = DateTime.now().millisecondsSinceEpoch;
     m['exercises'] = <Object?>[];
+    m.remove('suggestsNewTargets');
   });
 
   // -- Routine-exercise mutations ---------------------------------------
@@ -855,6 +878,48 @@ class FirestoreRoutineRepository implements RoutineRepository {
     }
     return false;
   });
+
+  @override
+  Future<bool> replaceTargets(
+    TargetSuggestion suggestion, {
+    required Map<String, TargetValues> from,
+    required Map<String, TargetValues> to,
+  }) => _editRoutineIf(suggestion.routineId, (m) {
+    if (m['deletedAtMs'] != null) return false;
+    final exs = _asMaps(m['exercises']);
+    final slot = exs
+        .where((e) => e['syncId'] == suggestion.routineExerciseId)
+        .firstOrNull;
+    if (slot == null) return false;
+    final alts = _asMaps(slot['alternatives']);
+    final holder = [slot, ...alts]
+        .where((e) => e['exerciseSyncId'] == suggestion.exerciseId)
+        .firstOrNull;
+    if (holder == null) return false;
+    final sets = _asMaps(holder['plannedSets']);
+    if (!sameTargets(_targetsById(sets), from)) return false;
+    for (final s in sets) {
+      final target = to[s['syncId']]!;
+      s['targetReps'] = target.reps;
+      s['targetWeightKg'] = target.weightKg;
+      s['targetSeconds'] = target.seconds;
+      s['targetParams'] = target.params;
+    }
+    holder['plannedSets'] = sets;
+    slot['alternatives'] = alts;
+    m['exercises'] = exs;
+    return true;
+  });
+
+  Map<String, TargetValues> _targetsById(List<Map<String, dynamic>> sets) => {
+    for (final s in sets.map(PlannedSetDto.fromJson))
+      s.syncId: TargetValues(
+        reps: s.targetReps,
+        weightKg: s.targetWeightKg,
+        seconds: s.targetSeconds,
+        params: s.targetParams,
+      ),
+  };
 
   // -- Alternative mutations --------------------------------------------
 
@@ -1162,91 +1227,48 @@ class FirestoreWorkoutRepository implements WorkoutRepository {
     });
   }
 
-  // -- Improvements (cross-collection analytics) ------------------------
-  // Compare a finished workout's completions against its source routine's
-  // *current* planned targets (following each snapshot exercise's
-  // routineExerciseSyncId back into the live routine doc, handling the
-  // alternative that was actually performed). Mirrors AppDatabase.
   @override
-  Future<List<WorkoutImprovement>> findWorkoutImprovements(
-    String workoutId,
-  ) async {
-    final wData = (await _col.doc(workoutId).get()).data();
-    if (wData == null) return const [];
-    final w = WorkoutDto.fromJson(wData);
-    if (w.deletedAtMs != null) return const [];
-    if (w.routineSyncId == null) return const [];
-    final rData = (await _routCol.doc(w.routineSyncId!).get()).data();
-    if (rData == null) return const [];
-    final routine = RoutineTemplateDto.fromJson(rData);
-    if (routine.deletedAtMs != null) return const [];
-
-    final reBySyncId = {for (final re in routine.exercises) re.syncId: re};
-    final completionBySet = {
-      for (final c in w.completions) c.workoutSetSyncId: c,
-    };
-
-    final out = <WorkoutImprovement>[];
-    final exs = [...w.exercises]
-      ..sort((a, b) => a.orderIndex.compareTo(b.orderIndex));
-    for (final we in exs) {
-      final reId = we.routineExerciseSyncId;
-      if (reId == null) continue;
-      final re = reBySyncId[reId];
-      if (re == null) continue;
-
-      // Which planned sets were the live target for what was performed: the
-      // primary exercise, or the specific alternative that was swapped in.
-      List<PlannedSetDto> plannedSets;
-      bool useAlt;
-      if (we.exerciseSyncId == re.exerciseSyncId) {
-        plannedSets = re.plannedSets;
-        useAlt = false;
-      } else {
-        final alt = re.alternatives
-            .where((a) => a.exerciseSyncId == we.exerciseSyncId)
-            .firstOrNull;
-        if (alt == null || alt.plannedSets.isEmpty) continue;
-        plannedSets = alt.plannedSets;
-        useAlt = true;
-      }
-      final psByIndex = {for (final ps in plannedSets) ps.setIndex: ps};
-
-      final wSets = [...we.sets]
-        ..sort((a, b) => a.setIndex.compareTo(b.setIndex));
-      for (final ws in wSets) {
-        final c = completionBySet[ws.syncId];
-        if (c == null) continue;
-        final ps = psByIndex[ws.setIndex];
-        if (ps == null) continue;
-        final improved = _isImprovement(
-          kind: we.kind,
-          targetReps: ps.targetReps,
-          targetWeightKg: ps.targetWeightKg,
-          targetSeconds: ps.targetSeconds,
-          actualReps: c.actualReps,
-          actualWeightKg: c.actualWeightKg,
-          actualSeconds: c.actualSeconds,
-        );
-        if (!improved) continue;
-        out.add(
-          WorkoutImprovement(
-            exerciseName: we.exerciseName,
-            kind: we.kind,
-            setIndex: ws.setIndex,
-            targetPlannedSetId: ps.syncId,
-            targetIsAlternative: useAlt,
-            oldReps: ps.targetReps,
-            oldWeightKg: ps.targetWeightKg,
-            oldSeconds: ps.targetSeconds,
-            newReps: c.actualReps,
-            newWeightKg: c.actualWeightKg,
-            newSeconds: c.actualSeconds,
-          ),
-        );
-      }
+  Future<List<TargetSuggestion>> findTargetSuggestions(String workoutId) async {
+    final data = (await _col.doc(workoutId).get()).data();
+    if (data == null) return const [];
+    final dto = WorkoutDto.fromJson(data);
+    final routineId = dto.routineSyncId;
+    if (dto.deletedAtMs != null || dto.endedAtMs == null || routineId == null) {
+      return const [];
     }
-    return out;
+    final routine = await FirestoreRoutineRepository(
+      uid: uid,
+      firestore: _fs,
+    ).loadFullRoutine(routineId);
+    if (routine == null || !routine.routine.suggestsNewTargets) return const [];
+    final found = suggestTargetsFor(_toFullWorkout(dto), routine);
+    if (found.isEmpty || await _hasLaterFinishedWorkout(dto)) return const [];
+    return found;
+  }
+
+  static const _laterWorkoutPage = 50;
+
+  /// The routine is compared here and not in the query, which would need a
+  /// composite index.
+  Future<bool> _hasLaterFinishedWorkout(WorkoutDto workout) async {
+    final later = _col
+        .where('startedAtMs', isGreaterThan: workout.startedAtMs)
+        .orderBy('startedAtMs');
+    var page = later;
+    while (true) {
+      final docs = (await page.limit(_laterWorkoutPage).get()).docs;
+      final hasLater = docs
+          .map((d) => WorkoutDto.fromJson(d.data()))
+          .any(
+            (w) =>
+                w.routineSyncId == workout.routineSyncId &&
+                w.endedAtMs != null &&
+                w.deletedAtMs == null,
+          );
+      if (hasLater) return true;
+      if (docs.length < _laterWorkoutPage) return false;
+      page = later.startAfterDocument(docs.last);
+    }
   }
 
   /// Exercises and completions live inside the workout document and nothing
@@ -1305,79 +1327,6 @@ class FirestoreWorkoutRepository implements WorkoutRepository {
         );
       }
     }
-  }
-
-  /// Promote every outstanding improvement to its routine planned set (primary
-  /// or alternative), in one routine-doc write with a version bump. Idempotent:
-  /// once applied the targets equal the actuals, so a repeat call finds none.
-  @override
-  Future<void> applyWorkoutImprovements(String workoutId) async {
-    final improvements = await findWorkoutImprovements(workoutId);
-    if (improvements.isEmpty) return;
-    final routineId = (await _col.doc(workoutId).get()).data()?['routineSyncId']
-        as String?;
-    if (routineId == null) return;
-    final ref = _routCol.doc(routineId);
-    final data = (await ref.get()).data();
-    if (data == null) return;
-
-    // Planned sets are uniquely keyed by syncId across the whole routine tree,
-    // so a single id→improvement map applies to both primary and alternative
-    // planned sets without needing the targetIsAlternative discriminator.
-    final byId = {for (final imp in improvements) imp.targetPlannedSetId: imp};
-    void promote(List<Map<String, dynamic>> sets) {
-      for (final s in sets) {
-        final imp = byId[s['syncId']];
-        if (imp == null) continue;
-        s['targetReps'] = imp.newReps;
-        s['targetWeightKg'] = imp.newWeightKg;
-        s['targetSeconds'] = imp.newSeconds;
-      }
-    }
-
-    final m = Map<String, dynamic>.from(data);
-    final exs = _asMaps(m['exercises']);
-    for (final e in exs) {
-      final ps = _asMaps(e['plannedSets']);
-      promote(ps);
-      e['plannedSets'] = ps;
-      final alts = _asMaps(e['alternatives']);
-      for (final a in alts) {
-        final aps = _asMaps(a['plannedSets']);
-        promote(aps);
-        a['plannedSets'] = aps;
-      }
-      e['alternatives'] = alts;
-    }
-    m['exercises'] = exs;
-    m['version'] = ((m['version'] as num?)?.toInt() ?? 1) + 1;
-    await ref.set(m);
-  }
-
-  /// An actual strictly beats the routine's current target for this set. Reps
-  /// kind: no regression on either axis and a gain on at least one. Time kind:
-  /// held longer. Mirrors AppDatabase._isImprovement.
-  bool _isImprovement({
-    required String kind,
-    required int? targetReps,
-    required double? targetWeightKg,
-    required int? targetSeconds,
-    required int? actualReps,
-    required double? actualWeightKg,
-    required int? actualSeconds,
-  }) {
-    if (kind == exerciseKindTime) {
-      if (targetSeconds == null || actualSeconds == null) return false;
-      return actualSeconds > targetSeconds;
-    }
-    if (targetReps == null ||
-        targetWeightKg == null ||
-        actualReps == null ||
-        actualWeightKg == null) {
-      return false;
-    }
-    if (actualReps < targetReps || actualWeightKg < targetWeightKg) return false;
-    return actualReps > targetReps || actualWeightKg > targetWeightKg;
   }
 
   // -- Write helpers ----------------------------------------------------

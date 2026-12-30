@@ -2,7 +2,12 @@ import 'package:drift/drift.dart' show Value;
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gym_tracker/data/database.dart'
-    show DifficultyValues, SetCompletion;
+    show
+        DifficultyValues,
+        SetCompletion,
+        TargetRaise,
+        TargetSuggestion,
+        TargetValues;
 import 'package:gym_tracker/data/firestore_repositories.dart';
 
 void main() {
@@ -64,7 +69,7 @@ void main() {
     'targetSeconds': null,
   };
 
-  // --- Improvement helpers: routine docs + fully-linked workout snapshots ---
+  // --- Suggestion helpers: routine docs + fully-linked workout snapshots ---
 
   rcol() => fs.collection('users').doc('u1').collection('routines');
 
@@ -118,6 +123,7 @@ void main() {
     String id, {
     int version = 1,
     int? deletedAtMs,
+    bool? suggestsNewTargets,
     List<Map<String, dynamic>> exercises = const [],
   }) => rcol().doc(id).set({
     'syncId': id,
@@ -125,6 +131,7 @@ void main() {
     'version': version,
     'createdAtMs': 0,
     'deletedAtMs': deletedAtMs,
+    'suggestsNewTargets': ?suggestsNewTargets,
     'exercises': exercises,
   });
 
@@ -146,12 +153,11 @@ void main() {
     'routineExerciseSyncId': reId,
   };
 
-  Map<String, dynamic> wsetIdx(String id, {int idx = 0}) => {
+  /// A workout set started with the targets of [planned], as startWorkout and a
+  /// swap copy them.
+  Map<String, dynamic> startedFrom(Map<String, dynamic> planned, String id) => {
+    ...planned,
     'syncId': id,
-    'setIndex': idx,
-    'targetReps': 0,
-    'targetWeightKg': 0.0,
-    'targetSeconds': null,
   };
 
   Map<String, dynamic> completion(
@@ -319,128 +325,256 @@ void main() {
     expect(await workouts.watchFullWorkout('w1').first, isNull);
   });
 
-  test('no routine link yields no improvements', () async {
-    await seed('w1'); // routineSyncId null
-    expect(await workouts.findWorkoutImprovements('w1'), isEmpty);
-  });
+  group('findTargetSuggestions', () {
+    final planned = pset('ps1', reps: 8, weight: 40.0);
 
-  test('finds a primary-exercise improvement, then apply promotes it', () async {
-    await seedRoutine(
-      'r1',
-      exercises: [
-        rexercise('re1', exId: 'exA', plannedSets: [
-          pset('ps1', reps: 8, weight: 40.0),
-        ]),
-      ],
-    );
-    await seed(
-      'w1',
-      routineSyncId: 'r1',
-      exercises: [
-        wexercise('we1', exId: 'exA', reId: 're1', sets: [wsetIdx('ws1')]),
-      ],
-      // 10 reps at the same 40kg beats the target of 8 reps.
-      completions: [completion('c1', wsId: 'ws1', reps: 10, weight: 40.0)],
-    );
+    /// A routine whose one exercise plans 8 × 40 kg, and a finished workout of
+    /// it that did [reps] × [weight].
+    Future<void> seedDone({
+      int reps = 8,
+      double weight = 40.0,
+      int? routineDeletedAtMs,
+      bool? suggestsNewTargets,
+      int? endedAtMs = 2000,
+    }) async {
+      await seedRoutine(
+        'r1',
+        deletedAtMs: routineDeletedAtMs,
+        suggestsNewTargets: suggestsNewTargets,
+        exercises: [
+          rexercise('re1', exId: 'exA', plannedSets: [planned]),
+        ],
+      );
+      await seed(
+        'w1',
+        routineSyncId: 'r1',
+        endedAtMs: endedAtMs,
+        exercises: [
+          wexercise('we1', exId: 'exA', reId: 're1', sets: [
+            startedFrom(planned, 'ws1'),
+          ]),
+        ],
+        completions: [
+          completion('c1', wsId: 'ws1', reps: reps, weight: weight),
+        ],
+      );
+    }
 
-    final found = await workouts.findWorkoutImprovements('w1');
-    expect(found, hasLength(1));
-    expect(found.single.targetPlannedSetId, 'ps1');
-    expect(found.single.targetIsAlternative, isFalse);
-    expect(found.single.oldReps, 8);
-    expect(found.single.newReps, 10);
+    Future<List<TargetSuggestion>> find() =>
+        workouts.findTargetSuggestions('w1');
 
-    await workouts.applyWorkoutImprovements('w1');
-    final r = (await rcol().doc('r1').get()).data()!;
-    final ps = ((r['exercises'] as List).single as Map)['plannedSets'] as List;
-    expect((ps.single as Map)['targetReps'], 10);
-    expect(r['version'], 2); // bumped for LWW propagation
+    test('an exercise done exactly as planned is suggested', () async {
+      await seedDone();
 
-    // Idempotent: targets now equal actuals, so nothing left to promote.
-    expect(await workouts.findWorkoutImprovements('w1'), isEmpty);
-  });
+      final found = (await find()).single;
 
-  test('attributes the improvement to the alternative that was performed', () async {
-    await seedRoutine(
-      'r1',
-      exercises: [
-        rexercise(
-          're1',
-          exId: 'exA',
-          plannedSets: [pset('ps1', reps: 8, weight: 40.0)],
-          alternatives: [
-            altRef('alt1', exId: 'exB', plannedSets: [
-              pset('aps1', reps: 6, weight: 30.0),
+      expect(found.routineId, 'r1');
+      expect(found.routineExerciseId, 're1');
+      expect(found.exerciseId, 'exA');
+      expect(found.exerciseName, 'Bench');
+      expect(found.current, {
+        'ps1': const TargetValues(reps: 8, weightKg: 40),
+      });
+      expect(found.raises, {
+        TargetRaise.reps: {'ps1': const TargetValues(reps: 9, weightKg: 40)},
+        TargetRaise.weight: {
+          'ps1': const TargetValues(reps: 8, weightKg: 42.5),
+        },
+      });
+    });
+
+    test('a set that beat its target offers what was done', () async {
+      await seedDone(reps: 10);
+
+      expect((await find()).single.raises, {
+        TargetRaise.asDone: {
+          'ps1': const TargetValues(reps: 10, weightKg: 40),
+        },
+        TargetRaise.weight: {
+          'ps1': const TargetValues(reps: 8, weightKg: 42.5),
+        },
+      });
+    });
+
+    test('a set below its target suggests nothing', () async {
+      await seedDone(reps: 7);
+      expect(await find(), isEmpty);
+    });
+
+    test('the alternative that was performed raises its own targets', () async {
+      final alternative = pset('aps1', reps: 6, weight: 30.0);
+      await seedRoutine(
+        'r1',
+        exercises: [
+          rexercise(
+            're1',
+            exId: 'exA',
+            plannedSets: [planned],
+            alternatives: [
+              altRef('alt1', exId: 'exB', plannedSets: [alternative]),
+            ],
+          ),
+        ],
+      );
+      await seed(
+        'w1',
+        routineSyncId: 'r1',
+        exercises: [
+          wexercise('we1', exId: 'exB', reId: 're1', sets: [
+            startedFrom(alternative, 'ws1'),
+          ]),
+        ],
+        completions: [completion('c1', wsId: 'ws1', reps: 8, weight: 30.0)],
+      );
+
+      final found = (await find()).single;
+
+      expect(found.exerciseId, 'exB');
+      expect(found.current, {
+        'aps1': const TargetValues(reps: 6, weightKg: 30),
+      });
+      expect(found.raises[TargetRaise.asDone], {
+        'aps1': const TargetValues(reps: 8, weightKg: 30),
+      });
+    });
+
+    test('an alternative without targets of its own suggests nothing',
+        () async {
+      await seedRoutine(
+        'r1',
+        exercises: [
+          rexercise(
+            're1',
+            exId: 'exA',
+            plannedSets: [planned],
+            alternatives: [altRef('alt1', exId: 'exB')],
+          ),
+        ],
+      );
+      await seed(
+        'w1',
+        routineSyncId: 'r1',
+        exercises: [
+          wexercise('we1', exId: 'exB', reId: 're1', sets: [
+            startedFrom(planned, 'ws1'),
+          ]),
+        ],
+        completions: [completion('c1', wsId: 'ws1', reps: 8, weight: 40.0)],
+      );
+      expect(await find(), isEmpty);
+    });
+
+    test('a workout without a routine suggests nothing', () async {
+      await seedDone();
+      await wcol().doc('w1').update({'routineSyncId': null});
+      expect(await find(), isEmpty);
+    });
+
+    test('a missing or tombstoned routine suggests nothing', () async {
+      await seedDone(routineDeletedAtMs: 999);
+      expect(await find(), isEmpty);
+
+      await rcol().doc('r1').delete();
+      expect(await find(), isEmpty);
+    });
+
+    test('a workout still in progress suggests nothing', () async {
+      await seedDone(endedAtMs: null);
+      expect(await find(), isEmpty);
+    });
+
+    test('a routine with the switch off suggests nothing', () async {
+      await seedDone(suggestsNewTargets: false);
+      expect(await find(), isEmpty);
+    });
+
+    test('a target changed since the workout suggests nothing', () async {
+      await seedDone(reps: 12);
+      await seedRoutine(
+        'r1',
+        exercises: [
+          rexercise('re1', exId: 'exA', plannedSets: [
+            pset('ps1', reps: 9, weight: 40.0),
+          ]),
+        ],
+      );
+      expect(await find(), isEmpty);
+    });
+
+    group('two sets with the same index', () {
+      final first = pset('ps1', reps: 8, weight: 40.0);
+      final second = pset('ps2', reps: 8, weight: 40.0);
+
+      Future<void> seedTwins({required int firstReps}) async {
+        await seedRoutine(
+          'r1',
+          exercises: [
+            rexercise('re1', exId: 'exA', plannedSets: [first, second]),
+          ],
+        );
+        await seed(
+          'w1',
+          routineSyncId: 'r1',
+          endedAtMs: 2000,
+          exercises: [
+            wexercise('we1', exId: 'exA', reId: 're1', sets: [
+              startedFrom(first, 'ws1'),
+              startedFrom(second, 'ws2'),
             ]),
           ],
-        ),
-      ],
-    );
-    await seed(
-      'w1',
-      routineSyncId: 'r1',
-      // Performed the alternative exB, not the primary exA.
-      exercises: [
-        wexercise('we1', exId: 'exB', reId: 're1', sets: [wsetIdx('ws1')]),
-      ],
-      completions: [completion('c1', wsId: 'ws1', reps: 8, weight: 30.0)],
-    );
+          completions: [
+            completion('c1', wsId: 'ws1', reps: firstReps, weight: 40),
+            completion('c2', wsId: 'ws2', reps: 10, weight: 40),
+          ],
+        );
+      }
 
-    final found = await workouts.findWorkoutImprovements('w1');
-    expect(found, hasLength(1));
-    expect(found.single.targetPlannedSetId, 'aps1');
-    expect(found.single.targetIsAlternative, isTrue);
+      test('suggest nothing when one of them is below its target', () async {
+        await seedTwins(firstReps: 5);
+        expect(await find(), isEmpty);
+      });
 
-    await workouts.applyWorkoutImprovements('w1');
-    final r = (await rcol().doc('r1').get()).data()!;
-    final re = (r['exercises'] as List).single as Map;
-    final aps = ((re['alternatives'] as List).single as Map)['plannedSets'] as List;
-    expect((aps.single as Map)['targetReps'], 8);
-    // Primary planned set is untouched.
-    final ps = re['plannedSets'] as List;
-    expect((ps.single as Map)['targetReps'], 8);
-  });
+      test('each offer their own result', () async {
+        await seedTwins(firstReps: 9);
+        expect((await find()).single.raises[TargetRaise.asDone], {
+          'ps1': const TargetValues(reps: 9, weightKg: 40),
+          'ps2': const TargetValues(reps: 10, weightKg: 40),
+        });
+      });
+    });
 
-  test('a matched-but-not-beaten set is not an improvement', () async {
-    await seedRoutine(
-      'r1',
-      exercises: [
-        rexercise('re1', exId: 'exA', plannedSets: [
-          pset('ps1', reps: 8, weight: 40.0),
-        ]),
-      ],
-    );
-    await seed(
-      'w1',
-      routineSyncId: 'r1',
-      exercises: [
-        wexercise('we1', exId: 'exA', reId: 're1', sets: [wsetIdx('ws1')]),
-      ],
-      // Exactly on target — no gain on either axis.
-      completions: [completion('c1', wsId: 'ws1', reps: 8, weight: 40.0)],
-    );
-    expect(await workouts.findWorkoutImprovements('w1'), isEmpty);
-  });
+    test('only the newest finished workout of the routine suggests', () async {
+      await seedDone();
+      await seed('earlier', routineSyncId: 'r1', startedAtMs: 500);
+      await seed(
+        'in progress',
+        routineSyncId: 'r1',
+        startedAtMs: 5000,
+        endedAtMs: null,
+      );
+      await seed(
+        'deleted',
+        routineSyncId: 'r1',
+        startedAtMs: 6000,
+        deletedAtMs: 7000,
+      );
+      await seed('other routine', routineSyncId: 'r2', startedAtMs: 8000);
+      expect(await find(), hasLength(1));
 
-  test('a tombstoned routine yields no improvements', () async {
-    await seedRoutine(
-      'r1',
-      deletedAtMs: 999,
-      exercises: [
-        rexercise('re1', exId: 'exA', plannedSets: [
-          pset('ps1', reps: 8, weight: 40.0),
-        ]),
-      ],
-    );
-    await seed(
-      'w1',
-      routineSyncId: 'r1',
-      exercises: [
-        wexercise('we1', exId: 'exA', reId: 're1', sets: [wsetIdx('ws1')]),
-      ],
-      completions: [completion('c1', wsId: 'ws1', reps: 10, weight: 40.0)],
-    );
-    expect(await workouts.findWorkoutImprovements('w1'), isEmpty);
+      await seed('later', routineSyncId: 'r1', startedAtMs: 9000);
+      expect(await find(), isEmpty);
+    });
+
+    test('a later workout is found behind a page of other ones', () async {
+      await seedDone();
+      for (var i = 0; i < 100; i++) {
+        await seed('other-$i', routineSyncId: 'r2', startedAtMs: 2000 + i);
+      }
+      expect(await find(), hasLength(1));
+
+      await seed('later', routineSyncId: 'r1', startedAtMs: 9000);
+      expect(await find(), isEmpty);
+    });
   });
 
   group('workout versioning (version-LWW)', () {
@@ -511,7 +645,31 @@ void main() {
       expect(await workouts.watchRecentWorkouts().first, isEmpty);
       expect(await workouts.watchFullWorkout('w1').first, isNull);
       expect(await workouts.watchInProgressWorkout().first, isNull);
-      expect(await workouts.findWorkoutImprovements('w1'), isEmpty);
+    });
+
+    test('a tombstoned workout suggests no new targets', () async {
+      final planned = pset('ps1', reps: 8, weight: 40.0);
+      await seedRoutine(
+        'r1',
+        exercises: [
+          rexercise('re1', exId: 'exA', plannedSets: [planned]),
+        ],
+      );
+      await seed(
+        'w1',
+        routineSyncId: 'r1',
+        exercises: [
+          wexercise('we1', exId: 'exA', reId: 're1', sets: [
+            startedFrom(planned, 'ws1'),
+          ]),
+        ],
+        completions: [completion('c1', wsId: 'ws1', reps: 8, weight: 40.0)],
+      );
+      expect(await workouts.findTargetSuggestions('w1'), hasLength(1));
+
+      await wcol().doc('w1').update({'deletedAtMs': 3000});
+
+      expect(await workouts.findTargetSuggestions('w1'), isEmpty);
     });
   });
 
@@ -591,7 +749,7 @@ void main() {
 
       final doc = (await wcol().doc('w1').get()).data()!;
       final we = (doc['exercises'] as List).cast<Map<String, dynamic>>().single;
-      // Safe to keep: findWorkoutImprovements skips a slot whose exercise is
+      // Safe to keep: findTargetSuggestions skips a slot whose exercise is
       // neither the routine's primary nor a registered alternative.
       expect(we['routineExerciseSyncId'], 're1');
     });

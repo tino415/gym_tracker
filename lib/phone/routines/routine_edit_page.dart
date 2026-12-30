@@ -5,7 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../data/database.dart';
 import '../../data/providers.dart';
 import '../../l10n/l10n.dart';
-import '../number_format.dart';
+import '../target_text.dart';
 import '../run/workout_run_page.dart';
 import '../circuit_units.dart';
 import 'exercise_picker.dart';
@@ -344,6 +344,16 @@ class _RoutineEditPageState extends ConsumerState<RoutineEditPage> {
                   onReorder: (oldIdx, newIdx) =>
                       _reorderUnits(units, oldIdx, newIdx),
                 ),
+              if (full != null && !isDraft && !_reorderMode)
+                SwitchListTile(
+                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                  title: Text(context.l10n.routineSuggestTargets),
+                  subtitle: Text(context.l10n.routineSuggestTargetsHint),
+                  value: full.routine.suggestsNewTargets,
+                  onChanged: (value) => ref
+                      .read(routineRepositoryProvider)
+                      .setSuggestsNewTargets(full.routine.syncId, value),
+                ),
             ],
           );
         },
@@ -555,8 +565,16 @@ class _ExerciseRow extends ConsumerWidget {
     final last = ps.last;
     final rest = fullExercise.routineExercise.restSeconds;
     final core = fullExercise.kind == exerciseKindTime
-        ? _fmtTime(context, last)
-        : _fmtReps(context, last);
+        ? secondsTargetText(
+            context,
+            seconds: last.targetSeconds,
+            weightKg: last.targetWeightKg,
+          )
+        : repsTargetText(
+            context,
+            reps: last.targetReps,
+            weightKg: last.targetWeightKg,
+          );
     final restLabel =
         rest == 0 ? l10n.routineNoRest : l10n.routineRestSeconds(rest);
     return l10n.routineExerciseSummary(
@@ -564,27 +582,6 @@ class _ExerciseRow extends ConsumerWidget {
       core,
       restLabel,
     );
-  }
-
-  String _fmtTime(BuildContext context, PlannedSet s) {
-    final l10n = context.l10n;
-    final secs = s.targetSeconds;
-    final w = s.targetWeightKg;
-    if (secs == null) return l10n.routineTapToEdit;
-    if (w != null && w > 0) {
-      return l10n.routineSecondsWithWeight(secs, formatKg(context, w));
-    }
-    return l10n.routineSecondsShort(secs);
-  }
-
-  String _fmtReps(BuildContext context, PlannedSet s) {
-    final l10n = context.l10n;
-    final r = s.targetReps;
-    final w = s.targetWeightKg;
-    if (r == null && w == null) return l10n.routineTapToEdit;
-    if (r == null) return l10n.commonWeightKg(formatKg(context, w!));
-    if (w == null) return l10n.routineRepsCount(r);
-    return l10n.routineRepsTimesWeight(r, formatKg(context, w));
   }
 
   @override

@@ -1,5 +1,7 @@
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gym_tracker/data/database.dart'
+    show Routine, RoutineExercise, SlotTargets, TargetSuggestion, TargetValues;
 import 'package:gym_tracker/data/firestore_repositories.dart';
 import 'package:gym_tracker/data/muscle_seeds.dart';
 
@@ -344,6 +346,213 @@ void main() {
       final slot = (await routines.loadFullRoutine(r.syncId))!.exercises.single;
       expect(slot.exercise.kind, 'time');
     });
+  });
+
+  group('replaceTargets', () {
+    const planned = TargetValues(reps: 8, weightKg: 60, params: {'level': 3});
+    const warmUp = TargetValues(reps: 12);
+    const raised = TargetValues(reps: 9, weightKg: 60, params: {'level': 3});
+    const raisedWarmUp = TargetValues(reps: 13);
+
+    late Routine routine;
+    late RoutineExercise slot;
+
+    Future<Map<String, TargetValues>> targetsOf(String exerciseId) async => {
+      for (final target in (await routines.loadFullRoutine(
+        routine.syncId,
+      ))!.exercises.first.targetsOf(exerciseId))
+        target.syncId: target.values,
+    };
+
+    TargetSuggestion suggestionFor(String exerciseId) => TargetSuggestion(
+      routineId: routine.syncId,
+      routineExerciseId: slot.syncId,
+      exerciseId: exerciseId,
+      exerciseName: 'Bench',
+      kind: 'reps',
+      current: const {},
+      raises: const {},
+    );
+
+    setUp(() async {
+      final bench = await exercises.createExercise('Bench');
+      routine = await routines.createRoutine('Push');
+      slot = await routines.addExerciseToRoutine(
+        routineId: routine.syncId,
+        exerciseId: bench.syncId,
+      );
+      for (final target in const [warmUp, planned]) {
+        await routines.addPlannedSet(
+          routineExerciseId: slot.syncId,
+          targetReps: target.reps,
+          targetWeightKg: target.weightKg,
+          targetParams: target.params,
+        );
+      }
+    });
+
+    test('writes every set with one version bump, and undoes it', () async {
+      final from = await targetsOf(slot.exerciseId);
+      final to = {from.keys.first: raisedWarmUp, from.keys.last: raised};
+      final version = await routineVersion(routine.syncId);
+      final suggestion = suggestionFor(slot.exerciseId);
+
+      expect(
+        await routines.replaceTargets(suggestion, from: from, to: to),
+        isTrue,
+      );
+      expect(await targetsOf(slot.exerciseId), to);
+      expect(await routineVersion(routine.syncId), version + 1);
+
+      expect(
+        await routines.replaceTargets(suggestion, from: to, to: from),
+        isTrue,
+      );
+      expect(await targetsOf(slot.exerciseId), from);
+      expect(await routineVersion(routine.syncId), version + 2);
+    });
+
+    test('writes nothing over targets that changed', () async {
+      final from = await targetsOf(slot.exerciseId);
+      final to = {from.keys.first: raisedWarmUp, from.keys.last: raised};
+      await routines.updatePlannedSet(
+        id: from.keys.last,
+        targetReps: planned.reps,
+        targetWeightKg: planned.weightKg,
+        targetParams: const {'level': 4},
+      );
+      final changed = await targetsOf(slot.exerciseId);
+      final version = await routineVersion(routine.syncId);
+
+      expect(
+        await routines.replaceTargets(
+          suggestionFor(slot.exerciseId),
+          from: from,
+          to: to,
+        ),
+        isFalse,
+      );
+      expect(await targetsOf(slot.exerciseId), changed);
+      expect(await routineVersion(routine.syncId), version);
+    });
+
+    test('writes the alternative it is for and leaves the primary', () async {
+      final dumbbells = await exercises.createExercise('Dumbbell Press');
+      final alternative = await routines.addRoutineExerciseAlternative(
+        routineExerciseId: slot.syncId,
+        exerciseId: dumbbells.syncId,
+      );
+      final set = await routines.addAlternativePlannedSet(
+        alternativeId: alternative.syncId,
+        targetReps: 10,
+        targetWeightKg: 30,
+      );
+      final primary = await targetsOf(slot.exerciseId);
+      final to = {set.syncId: const TargetValues(reps: 10, weightKg: 32.5)};
+
+      expect(
+        await routines.replaceTargets(
+          suggestionFor(dumbbells.syncId),
+          from: await targetsOf(dumbbells.syncId),
+          to: to,
+        ),
+        isTrue,
+      );
+      expect(await targetsOf(dumbbells.syncId), to);
+      expect(await targetsOf(slot.exerciseId), primary);
+    });
+
+    test('refuses a set id that moved to another exercise', () async {
+      final from = await targetsOf(slot.exerciseId);
+      final incline = await exercises.createExercise('Incline Bench');
+      final doc = fs
+          .collection('users')
+          .doc('u1')
+          .collection('routines')
+          .doc(routine.syncId);
+      final stored = (await doc.get()).data()!;
+      await doc.update({
+        'exercises': [
+          {
+            ...(stored['exercises'] as List).single as Map<String, dynamic>,
+            'exerciseSyncId': incline.syncId,
+          },
+        ],
+      });
+      final version = await routineVersion(routine.syncId);
+
+      expect(
+        await routines.replaceTargets(
+          suggestionFor(slot.exerciseId),
+          from: from,
+          to: {from.keys.first: raisedWarmUp, from.keys.last: raised},
+        ),
+        isFalse,
+      );
+      expect(await targetsOf(incline.syncId), from);
+      expect(await routineVersion(routine.syncId), version);
+    });
+
+    test('refuses a removed slot and a deleted routine', () async {
+      final from = await targetsOf(slot.exerciseId);
+      final to = {from.keys.first: raisedWarmUp, from.keys.last: raised};
+      Future<bool> replace() => routines.replaceTargets(
+        suggestionFor(slot.exerciseId),
+        from: from,
+        to: to,
+      );
+
+      await routines.removeRoutineExercise(slot.syncId);
+      expect(await replace(), isFalse);
+
+      await routines.deleteRoutine(routine.syncId);
+      final version = await routineVersion(routine.syncId);
+      expect(await replace(), isFalse);
+      expect(await routineVersion(routine.syncId), version);
+    });
+  });
+
+  test('the suggestions switch bumps the version, and on leaves no key',
+      () async {
+    final r = await routines.createRoutine('Push');
+    final version = await routineVersion(r.syncId);
+    Future<Map<String, dynamic>> stored() async => (await fs
+        .collection('users')
+        .doc('u1')
+        .collection('routines')
+        .doc(r.syncId)
+        .get()).data()!;
+    Future<bool> read() async =>
+        (await routines.loadFullRoutine(r.syncId))!.routine.suggestsNewTargets;
+
+    expect(await stored(), isNot(contains('suggestsNewTargets')));
+    expect(await read(), isTrue);
+
+    await routines.setSuggestsNewTargets(r.syncId, false);
+    expect((await stored())['suggestsNewTargets'], false);
+    expect(await read(), isFalse);
+    expect(await routineVersion(r.syncId), version + 1);
+
+    await routines.setSuggestsNewTargets(r.syncId, true);
+    expect(await stored(), isNot(contains('suggestsNewTargets')));
+    expect(await read(), isTrue);
+    expect(await routineVersion(r.syncId), version + 2);
+  });
+
+  test('a tombstone carries no suggestions switch, as the phone writes it',
+      () async {
+    final r = await routines.createRoutine('Push');
+    await routines.setSuggestsNewTargets(r.syncId, false);
+
+    await routines.deleteRoutine(r.syncId);
+
+    final stored = await fs
+        .collection('users')
+        .doc('u1')
+        .collection('routines')
+        .doc(r.syncId)
+        .get();
+    expect(stored.data(), isNot(contains('suggestsNewTargets')));
   });
 
   test('deleteRoutine tombstones: gone from summaries and watchFullRoutine',

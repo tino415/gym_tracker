@@ -75,6 +75,8 @@ shape and writes it in one `documents.commit`:
   phone copies them back onto the library. A name or kind in the draft must be
   the library's or the one the routine was read with: the phone does not rewrite
   a routine when an exercise is renamed.
+- A replace keeps the routine's `suggestsNewTargets`, which is in the document only
+  while it is off. No tool shows or changes it.
 - A kept `slotId` or `alternativeId` keeps its id and its set ids by position;
   alternatives left out of a kept slot keep their ids and sets, and take the
   library's exercise like the rest.

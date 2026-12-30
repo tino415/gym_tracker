@@ -11,6 +11,7 @@ import '../routines/exercise_picker.dart';
 import '../routines/set_editor_dialog.dart' show ChoiceParamField;
 import '../circuit_units.dart';
 import '../number_format.dart';
+import '../target_text.dart';
 
 class WorkoutDetailPage extends ConsumerStatefulWidget {
   const WorkoutDetailPage({
@@ -119,7 +120,7 @@ class _BodyState extends ConsumerState<_Body> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
       children: [
-        _ImprovementsBanner(
+        _TargetSuggestionsCard(
           workoutId: snap.workout.syncId,
           version: snap.workout.version,
         ),
@@ -1108,64 +1109,84 @@ Future<(int?, double?, int?, ParamValues?)?> _showSetEditDialog(
   return (r, w, null, extra);
 }
 
-class _ImprovementsBanner extends ConsumerStatefulWidget {
-  const _ImprovementsBanner({required this.workoutId, required this.version});
+class _TargetSuggestionsCard extends ConsumerStatefulWidget {
+  const _TargetSuggestionsCard({
+    required this.workoutId,
+    required this.version,
+  });
 
   final String workoutId;
 
   /// The workout's version. Editing the workout bumps it, which is the signal
-  /// to recompute — otherwise the banner keeps showing improvements found when
-  /// the page opened, naming exercises the user has since removed or swapped.
+  /// to look again — otherwise the card keeps naming exercises the user has
+  /// since removed or swapped.
   final int version;
 
   @override
-  ConsumerState<_ImprovementsBanner> createState() =>
-      _ImprovementsBannerState();
+  ConsumerState<_TargetSuggestionsCard> createState() =>
+      _TargetSuggestionsCardState();
 }
 
-class _ImprovementsBannerState extends ConsumerState<_ImprovementsBanner> {
-  /// Dismissal is persisted, not widget state: this widget is rebuilt whenever
-  /// the workout stream ticks and recreated whenever the page is reopened, so
-  /// an in-memory flag made "Dismiss" look like it did nothing.
+/// Kept alive because the page's list drops a child scrolled far away, and the
+/// raised rows with their Undo live only here.
+class _TargetSuggestionsCardState extends ConsumerState<_TargetSuggestionsCard>
+    with AutomaticKeepAliveClientMixin {
+  /// Persisted, because this widget is recreated whenever the page is reopened.
   static String _dismissKey(String workoutId) =>
       'improvements_dismissed_$workoutId';
 
-  Future<List<WorkoutImprovement>>? _future;
+  List<TargetSuggestion> _suggestions = const [];
+  final Map<TargetSuggestion, TargetRaise> _raised = {};
+
+  /// Two quick taps would read the same web document, and the second write
+  /// would drop the first.
+  bool _writing = false;
+
+  int _loads = 0;
+
+  /// The rows on screen may be out of date until the running load lands.
+  bool _loading = false;
 
   /// null while the persisted flag is still loading — render nothing rather
-  /// than flashing a banner the user already dismissed.
+  /// than flashing a card the user already dismissed.
   bool? _dismissed;
+
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void initState() {
     super.initState();
-    _reload();
+    _loadSuggestions();
     _loadDismissed();
   }
 
   @override
-  void didUpdateWidget(_ImprovementsBanner old) {
+  void didUpdateWidget(_TargetSuggestionsCard old) {
     super.didUpdateWidget(old);
     if (old.workoutId != widget.workoutId) {
       _dismissed = null;
+      _suggestions = const [];
+      _raised.clear();
       _loadDismissed();
-      setState(_reload);
+      _loadSuggestions();
     } else if (old.version != widget.version) {
-      setState(_reload);
+      _loadSuggestions();
     }
   }
 
   Future<void> _loadDismissed() async {
+    final workoutId = widget.workoutId;
     bool value = false;
     try {
       final prefs = await SharedPreferences.getInstance();
-      value = prefs.getBool(_dismissKey(widget.workoutId)) ?? false;
+      value = prefs.getBool(_dismissKey(workoutId)) ?? false;
     } catch (e, st) {
-      // Prefs can be unavailable on some web builds; showing the banner is the
+      // Prefs can be unavailable on some web builds; showing the card is the
       // safe failure (the user can dismiss again) — never block the page.
-      debugPrint('improvements dismissal read failed: $e\n$st');
+      debugPrint('target suggestions dismissal read failed: $e\n$st');
     }
-    if (!mounted) return;
+    if (!mounted || workoutId != widget.workoutId) return;
     setState(() => _dismissed = value);
   }
 
@@ -1175,111 +1196,221 @@ class _ImprovementsBannerState extends ConsumerState<_ImprovementsBanner> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_dismissKey(widget.workoutId), true);
     } catch (e, st) {
-      debugPrint('improvements dismissal write failed: $e\n$st');
+      debugPrint('target suggestions dismissal write failed: $e\n$st');
     }
   }
 
-  void _reload() {
-    _future = ref
-        .read(workoutRepositoryProvider)
-        .findWorkoutImprovements(widget.workoutId);
+  Future<void> _loadSuggestions() async {
+    final load = ++_loads;
+    _loading = true;
+    List<TargetSuggestion> found = const [];
+    try {
+      found = await ref
+          .read(workoutRepositoryProvider)
+          .findTargetSuggestions(widget.workoutId);
+    } catch (e, st) {
+      debugPrint('target suggestions failed to load: $e\n$st');
+    }
+    if (!mounted || load != _loads) return;
+    setState(() {
+      _loading = false;
+      _suggestions = found;
+      _raised.clear();
+    });
   }
 
-  Future<void> _apply() async {
-    await ref
-        .read(workoutRepositoryProvider)
-        .applyWorkoutImprovements(widget.workoutId);
-    if (!mounted) return;
-    setState(_reload);
+  Future<void> _raise(TargetSuggestion suggestion, TargetRaise raise) =>
+      _replaceTargets(
+        suggestion,
+        from: suggestion.current,
+        to: suggestion.raises[raise]!,
+        onReplaced: () => _raised[suggestion] = raise,
+      );
+
+  Future<void> _undo(TargetSuggestion suggestion) => _replaceTargets(
+    suggestion,
+    from: suggestion.raises[_raised[suggestion]]!,
+    to: suggestion.current,
+    onReplaced: () => _raised.remove(suggestion),
+  );
+
+  Future<void> _replaceTargets(
+    TargetSuggestion suggestion, {
+    required Map<String, TargetValues> from,
+    required Map<String, TargetValues> to,
+    required VoidCallback onReplaced,
+  }) async {
+    final loadsBefore = _loads;
+    setState(() => _writing = true);
+    try {
+      final replaced = await ref
+          .read(routineRepositoryProvider)
+          .replaceTargets(suggestion, from: from, to: to);
+      if (!mounted) return;
+      if (_loads != loadsBefore) {
+        // The rows were read again meanwhile, maybe before this write.
+        await _loadSuggestions();
+      } else if (replaced) {
+        onReplaced();
+      } else {
+        _removeRow(suggestion);
+      }
+    } catch (e, st) {
+      debugPrint('target raise failed: $e\n$st');
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(context.l10n.commonError('$e'))));
+    } finally {
+      if (mounted) setState(() => _writing = false);
+    }
+  }
+
+  void _removeRow(TargetSuggestion suggestion) {
+    _suggestions = [
+      for (final s in _suggestions)
+        if (s != suggestion) s,
+    ];
+    _raised.remove(suggestion);
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_dismissed != false) return const SizedBox.shrink();
-    return FutureBuilder<List<WorkoutImprovement>>(
-      future: _future,
-      builder: (context, snap) {
-        final list = snap.data;
-        if (list == null || list.isEmpty) return const SizedBox.shrink();
-        final theme = Theme.of(context);
-        final preview = list.take(3).toList();
-        final extra = list.length - preview.length;
-        return Card(
-          margin: const EdgeInsets.only(bottom: 16),
-          color: theme.colorScheme.primaryContainer,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+    super.build(context);
+    if (_dismissed != false || _suggestions.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final theme = Theme.of(context);
+    final onCard = theme.colorScheme.onPrimaryContainer;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 16),
+      color: theme.colorScheme.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              context.l10n.historyTargetsReached(_suggestions.length),
+              style: theme.textTheme.titleSmall?.copyWith(color: onCard),
+            ),
+            const SizedBox(height: 4),
+            for (final suggestion in _suggestions) ...[
+              if (suggestion != _suggestions.first)
+                Divider(height: 1, color: onCard.withValues(alpha: 0.13)),
+              _TargetSuggestionRow(
+                suggestion: suggestion,
+                raised: _raised[suggestion],
+                enabled: !_writing && !_loading,
+                onRaise: (raise) => _raise(suggestion, raise),
+                onUndo: () => _undo(suggestion),
+              ),
+            ],
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: _writing ? null : _dismiss,
+                child: Text(context.l10n.historyDismiss),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TargetSuggestionRow extends StatelessWidget {
+  const _TargetSuggestionRow({
+    required this.suggestion,
+    required this.raised,
+    required this.enabled,
+    required this.onRaise,
+    required this.onUndo,
+  });
+
+  final TargetSuggestion suggestion;
+  final TargetRaise? raised;
+  final bool enabled;
+  final ValueChanged<TargetRaise> onRaise;
+  final VoidCallback onUndo;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final onCard = theme.colorScheme.onPrimaryContainer;
+    final small = theme.textTheme.bodySmall?.copyWith(color: onCard);
+    final done = suggestion.raises[TargetRaise.asDone];
+    return Padding(
+      padding: const EdgeInsets.only(top: 10, right: 8, bottom: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            suggestion.exerciseName,
+            style: theme.textTheme.bodyLarge?.copyWith(color: onCard),
+          ),
+          Text(_setsText(context, suggestion.current), style: small),
+          if (done != null)
+            Text(l10n.historyYouDid(_setsText(context, done)), style: small),
+          if (raised case final raise?)
+            _raisedLine(context, suggestion.raises[raise]!)
+          else
+            Wrap(
+              spacing: 8,
               children: [
-                Text(
-                  context.l10n.historyImprovementsHeadline(list.length),
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    color: theme.colorScheme.onPrimaryContainer,
+                for (final raise in suggestion.raises.keys)
+                  OutlinedButton(
+                    onPressed: enabled ? () => onRaise(raise) : null,
+                    child: Text(_raiseLabel(context, raise)),
                   ),
-                ),
-                const SizedBox(height: 6),
-                for (final imp in preview)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 2),
-                    child: Text(
-                      _formatImprovement(context, imp),
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onPrimaryContainer,
-                      ),
-                    ),
-                  ),
-                if (extra > 0)
-                  Text(
-                    context.l10n.historyAndMore(extra),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onPrimaryContainer,
-                      fontStyle: FontStyle.italic,
-                    ),
-                  ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    TextButton(
-                      onPressed: _dismiss,
-                      child: Text(context.l10n.historyDismiss),
-                    ),
-                    const SizedBox(width: 4),
-                    FilledButton(
-                      onPressed: _apply,
-                      child: Text(context.l10n.historyApply),
-                    ),
-                  ],
-                ),
               ],
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _raisedLine(BuildContext context, Map<String, TargetValues> targets) {
+    final theme = Theme.of(context);
+    return Row(
+      children: [
+        Icon(
+          Icons.check,
+          size: 20,
+          color: theme.colorScheme.primary,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            context.l10n.historyTargetNow(_setsText(context, targets)),
+            style: theme.textTheme.titleSmall?.copyWith(
+              color: theme.colorScheme.onPrimaryContainer,
+            ),
           ),
-        );
-      },
+        ),
+        TextButton(
+          onPressed: enabled ? onUndo : null,
+          child: Text(context.l10n.historyUndo),
+        ),
+      ],
     );
   }
 
-  static String _formatImprovement(BuildContext context, WorkoutImprovement imp) {
+  String _setsText(BuildContext context, Map<String, TargetValues> targets) =>
+      setTargetsText(context, suggestion.kind, targets.values);
+
+  String _raiseLabel(BuildContext context, TargetRaise raise) {
     final l10n = context.l10n;
-    if (imp.kind == exerciseKindTime) {
-      return l10n.historyImprovementTime(
-        imp.exerciseName,
-        imp.setIndex + 1,
-        '${imp.oldSeconds}',
-        '${imp.newSeconds}',
-      );
-    }
-    return l10n.historyImprovementReps(
-      imp.exerciseName,
-      imp.setIndex + 1,
-      '${imp.oldReps}',
-      _fmtWeight(context, imp.oldWeightKg),
-      '${imp.newReps}',
-      _fmtWeight(context, imp.newWeightKg),
-    );
+    return switch (raise) {
+      TargetRaise.reps => l10n.historyRaiseReps,
+      TargetRaise.seconds => l10n.historyRaiseSeconds(secondsRaise),
+      TargetRaise.asDone => l10n.historyUseWhatYouDid,
+      TargetRaise.weight => l10n.historyRaiseWeight(
+        formatKg(context, weightRaiseKg),
+      ),
+    };
   }
-
-  static String _fmtWeight(BuildContext context, double? w) =>
-      w == null ? '—' : formatKg(context, w);
 }
 

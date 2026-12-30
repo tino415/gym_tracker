@@ -515,6 +515,20 @@ class $RoutinesTable extends Routines with TableInfo<$RoutinesTable, Routine> {
     type: DriftSqlType.dateTime,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _suggestsNewTargetsMeta =
+      const VerificationMeta('suggestsNewTargets');
+  @override
+  late final GeneratedColumn<bool> suggestsNewTargets = GeneratedColumn<bool>(
+    'suggests_new_targets',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("suggests_new_targets" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     syncId,
@@ -522,6 +536,7 @@ class $RoutinesTable extends Routines with TableInfo<$RoutinesTable, Routine> {
     createdAt,
     version,
     deletedAt,
+    suggestsNewTargets,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -571,6 +586,15 @@ class $RoutinesTable extends Routines with TableInfo<$RoutinesTable, Routine> {
         deletedAt.isAcceptableOrUnknown(data['deleted_at']!, _deletedAtMeta),
       );
     }
+    if (data.containsKey('suggests_new_targets')) {
+      context.handle(
+        _suggestsNewTargetsMeta,
+        suggestsNewTargets.isAcceptableOrUnknown(
+          data['suggests_new_targets']!,
+          _suggestsNewTargetsMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -600,6 +624,10 @@ class $RoutinesTable extends Routines with TableInfo<$RoutinesTable, Routine> {
         DriftSqlType.dateTime,
         data['${effectivePrefix}deleted_at'],
       ),
+      suggestsNewTargets: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}suggests_new_targets'],
+      )!,
     );
   }
 
@@ -615,12 +643,14 @@ class Routine extends DataClass implements Insertable<Routine> {
   final DateTime createdAt;
   final int version;
   final DateTime? deletedAt;
+  final bool suggestsNewTargets;
   const Routine({
     required this.syncId,
     required this.name,
     required this.createdAt,
     required this.version,
     this.deletedAt,
+    required this.suggestsNewTargets,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -632,6 +662,7 @@ class Routine extends DataClass implements Insertable<Routine> {
     if (!nullToAbsent || deletedAt != null) {
       map['deleted_at'] = Variable<DateTime>(deletedAt);
     }
+    map['suggests_new_targets'] = Variable<bool>(suggestsNewTargets);
     return map;
   }
 
@@ -644,6 +675,7 @@ class Routine extends DataClass implements Insertable<Routine> {
       deletedAt: deletedAt == null && nullToAbsent
           ? const Value.absent()
           : Value(deletedAt),
+      suggestsNewTargets: Value(suggestsNewTargets),
     );
   }
 
@@ -658,6 +690,7 @@ class Routine extends DataClass implements Insertable<Routine> {
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
       version: serializer.fromJson<int>(json['version']),
       deletedAt: serializer.fromJson<DateTime?>(json['deletedAt']),
+      suggestsNewTargets: serializer.fromJson<bool>(json['suggestsNewTargets']),
     );
   }
   @override
@@ -669,6 +702,7 @@ class Routine extends DataClass implements Insertable<Routine> {
       'createdAt': serializer.toJson<DateTime>(createdAt),
       'version': serializer.toJson<int>(version),
       'deletedAt': serializer.toJson<DateTime?>(deletedAt),
+      'suggestsNewTargets': serializer.toJson<bool>(suggestsNewTargets),
     };
   }
 
@@ -678,12 +712,14 @@ class Routine extends DataClass implements Insertable<Routine> {
     DateTime? createdAt,
     int? version,
     Value<DateTime?> deletedAt = const Value.absent(),
+    bool? suggestsNewTargets,
   }) => Routine(
     syncId: syncId ?? this.syncId,
     name: name ?? this.name,
     createdAt: createdAt ?? this.createdAt,
     version: version ?? this.version,
     deletedAt: deletedAt.present ? deletedAt.value : this.deletedAt,
+    suggestsNewTargets: suggestsNewTargets ?? this.suggestsNewTargets,
   );
   Routine copyWithCompanion(RoutinesCompanion data) {
     return Routine(
@@ -692,6 +728,9 @@ class Routine extends DataClass implements Insertable<Routine> {
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
       version: data.version.present ? data.version.value : this.version,
       deletedAt: data.deletedAt.present ? data.deletedAt.value : this.deletedAt,
+      suggestsNewTargets: data.suggestsNewTargets.present
+          ? data.suggestsNewTargets.value
+          : this.suggestsNewTargets,
     );
   }
 
@@ -702,13 +741,21 @@ class Routine extends DataClass implements Insertable<Routine> {
           ..write('name: $name, ')
           ..write('createdAt: $createdAt, ')
           ..write('version: $version, ')
-          ..write('deletedAt: $deletedAt')
+          ..write('deletedAt: $deletedAt, ')
+          ..write('suggestsNewTargets: $suggestsNewTargets')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(syncId, name, createdAt, version, deletedAt);
+  int get hashCode => Object.hash(
+    syncId,
+    name,
+    createdAt,
+    version,
+    deletedAt,
+    suggestsNewTargets,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -717,7 +764,8 @@ class Routine extends DataClass implements Insertable<Routine> {
           other.name == this.name &&
           other.createdAt == this.createdAt &&
           other.version == this.version &&
-          other.deletedAt == this.deletedAt);
+          other.deletedAt == this.deletedAt &&
+          other.suggestsNewTargets == this.suggestsNewTargets);
 }
 
 class RoutinesCompanion extends UpdateCompanion<Routine> {
@@ -726,6 +774,7 @@ class RoutinesCompanion extends UpdateCompanion<Routine> {
   final Value<DateTime> createdAt;
   final Value<int> version;
   final Value<DateTime?> deletedAt;
+  final Value<bool> suggestsNewTargets;
   final Value<int> rowid;
   const RoutinesCompanion({
     this.syncId = const Value.absent(),
@@ -733,6 +782,7 @@ class RoutinesCompanion extends UpdateCompanion<Routine> {
     this.createdAt = const Value.absent(),
     this.version = const Value.absent(),
     this.deletedAt = const Value.absent(),
+    this.suggestsNewTargets = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   RoutinesCompanion.insert({
@@ -741,6 +791,7 @@ class RoutinesCompanion extends UpdateCompanion<Routine> {
     required DateTime createdAt,
     this.version = const Value.absent(),
     this.deletedAt = const Value.absent(),
+    this.suggestsNewTargets = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : syncId = Value(syncId),
        name = Value(name),
@@ -751,6 +802,7 @@ class RoutinesCompanion extends UpdateCompanion<Routine> {
     Expression<DateTime>? createdAt,
     Expression<int>? version,
     Expression<DateTime>? deletedAt,
+    Expression<bool>? suggestsNewTargets,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -759,6 +811,8 @@ class RoutinesCompanion extends UpdateCompanion<Routine> {
       if (createdAt != null) 'created_at': createdAt,
       if (version != null) 'version': version,
       if (deletedAt != null) 'deleted_at': deletedAt,
+      if (suggestsNewTargets != null)
+        'suggests_new_targets': suggestsNewTargets,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -769,6 +823,7 @@ class RoutinesCompanion extends UpdateCompanion<Routine> {
     Value<DateTime>? createdAt,
     Value<int>? version,
     Value<DateTime?>? deletedAt,
+    Value<bool>? suggestsNewTargets,
     Value<int>? rowid,
   }) {
     return RoutinesCompanion(
@@ -777,6 +832,7 @@ class RoutinesCompanion extends UpdateCompanion<Routine> {
       createdAt: createdAt ?? this.createdAt,
       version: version ?? this.version,
       deletedAt: deletedAt ?? this.deletedAt,
+      suggestsNewTargets: suggestsNewTargets ?? this.suggestsNewTargets,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -799,6 +855,9 @@ class RoutinesCompanion extends UpdateCompanion<Routine> {
     if (deletedAt.present) {
       map['deleted_at'] = Variable<DateTime>(deletedAt.value);
     }
+    if (suggestsNewTargets.present) {
+      map['suggests_new_targets'] = Variable<bool>(suggestsNewTargets.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -813,6 +872,7 @@ class RoutinesCompanion extends UpdateCompanion<Routine> {
           ..write('createdAt: $createdAt, ')
           ..write('version: $version, ')
           ..write('deletedAt: $deletedAt, ')
+          ..write('suggestsNewTargets: $suggestsNewTargets, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -6826,6 +6886,7 @@ typedef $$RoutinesTableCreateCompanionBuilder =
       required DateTime createdAt,
       Value<int> version,
       Value<DateTime?> deletedAt,
+      Value<bool> suggestsNewTargets,
       Value<int> rowid,
     });
 typedef $$RoutinesTableUpdateCompanionBuilder =
@@ -6835,6 +6896,7 @@ typedef $$RoutinesTableUpdateCompanionBuilder =
       Value<DateTime> createdAt,
       Value<int> version,
       Value<DateTime?> deletedAt,
+      Value<bool> suggestsNewTargets,
       Value<int> rowid,
     });
 
@@ -6915,6 +6977,11 @@ class $$RoutinesTableFilterComposer
 
   ColumnFilters<DateTime> get deletedAt => $composableBuilder(
     column: $table.deletedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get suggestsNewTargets => $composableBuilder(
+    column: $table.suggestsNewTargets,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -7002,6 +7069,11 @@ class $$RoutinesTableOrderingComposer
     column: $table.deletedAt,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<bool> get suggestsNewTargets => $composableBuilder(
+    column: $table.suggestsNewTargets,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$RoutinesTableAnnotationComposer
@@ -7027,6 +7099,11 @@ class $$RoutinesTableAnnotationComposer
 
   GeneratedColumn<DateTime> get deletedAt =>
       $composableBuilder(column: $table.deletedAt, builder: (column) => column);
+
+  GeneratedColumn<bool> get suggestsNewTargets => $composableBuilder(
+    column: $table.suggestsNewTargets,
+    builder: (column) => column,
+  );
 
   Expression<T> routineExercisesRefs<T extends Object>(
     Expression<T> Function($$RoutineExercisesTableAnnotationComposer a) f,
@@ -7112,6 +7189,7 @@ class $$RoutinesTableTableManager
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<int> version = const Value.absent(),
                 Value<DateTime?> deletedAt = const Value.absent(),
+                Value<bool> suggestsNewTargets = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => RoutinesCompanion(
                 syncId: syncId,
@@ -7119,6 +7197,7 @@ class $$RoutinesTableTableManager
                 createdAt: createdAt,
                 version: version,
                 deletedAt: deletedAt,
+                suggestsNewTargets: suggestsNewTargets,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -7128,6 +7207,7 @@ class $$RoutinesTableTableManager
                 required DateTime createdAt,
                 Value<int> version = const Value.absent(),
                 Value<DateTime?> deletedAt = const Value.absent(),
+                Value<bool> suggestsNewTargets = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => RoutinesCompanion.insert(
                 syncId: syncId,
@@ -7135,6 +7215,7 @@ class $$RoutinesTableTableManager
                 createdAt: createdAt,
                 version: version,
                 deletedAt: deletedAt,
+                suggestsNewTargets: suggestsNewTargets,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

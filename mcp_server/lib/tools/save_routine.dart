@@ -233,6 +233,7 @@ class _RoutineBuilder {
       version: (stored?.version ?? 0) + 1,
       createdAtMs: stored?.createdAtMs ?? createdAtMs,
       deletedAtMs: null,
+      suggestsNewTargets: stored?.suggestsNewTargets ?? true,
       exercises: [
         for (final (index, slot) in _draft.slots.indexed)
           _slot(slot, index, _keptSlot(slot, storedSlots, seenSlots)),

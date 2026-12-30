@@ -31,6 +31,10 @@ class DriftRoutineRepository implements RoutineRepository {
       _db.renameRoutine(id, name);
 
   @override
+  Future<void> setSuggestsNewTargets(String routineId, bool value) =>
+      _db.setSuggestsNewTargets(routineId, value);
+
+  @override
   Future<void> deleteRoutine(String id) => _db.deleteRoutine(id);
 
   @override
@@ -93,6 +97,13 @@ class DriftRoutineRepository implements RoutineRepository {
 
   @override
   Future<void> deletePlannedSet(String id) => _db.deletePlannedSet(id);
+
+  @override
+  Future<bool> replaceTargets(
+    TargetSuggestion suggestion, {
+    required Map<String, TargetValues> from,
+    required Map<String, TargetValues> to,
+  }) => _db.replaceTargets(suggestion, from: from, to: to);
 
   @override
   Future<RoutineExerciseAlternative> addRoutineExerciseAlternative({
@@ -214,8 +225,8 @@ class DriftWorkoutRepository implements WorkoutRepository {
       _db.watchFullWorkout(workoutId);
 
   @override
-  Future<List<WorkoutImprovement>> findWorkoutImprovements(String workoutId) =>
-      _db.findWorkoutImprovements(workoutId);
+  Future<List<TargetSuggestion>> findTargetSuggestions(String workoutId) =>
+      _db.findTargetSuggestions(workoutId);
 
   @override
   Future<SetCompletion?> lastCompletionForExerciseAtSetIndex({
@@ -241,10 +252,6 @@ class DriftWorkoutRepository implements WorkoutRepository {
         startedAt: startedAt,
         endedAt: endedAt,
       );
-
-  @override
-  Future<void> applyWorkoutImprovements(String workoutId) =>
-      _db.applyWorkoutImprovements(workoutId);
 
   @override
   Future<void> updateWorkoutTimes({

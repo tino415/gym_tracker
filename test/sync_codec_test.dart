@@ -79,6 +79,25 @@ void main() {
       expect(e2.plannedSets.single.targetReps, isNull);
     });
 
+    test('the suggestions switch is written only when it is off', () {
+      RoutineTemplateDto routine({required bool suggestsNewTargets}) =>
+          RoutineTemplateDto(
+            syncId: 'r-1',
+            name: 'Push Day',
+            version: 3,
+            createdAtMs: 1700000000000,
+            exercises: const [],
+            suggestsNewTargets: suggestsNewTargets,
+          );
+      final off = routine(suggestsNewTargets: false).toJson();
+      final on = routine(suggestsNewTargets: true).toJson();
+
+      expect(off['suggestsNewTargets'], false);
+      expect(RoutineTemplateDto.fromJson(off).suggestsNewTargets, isFalse);
+      expect(on, isNot(contains('suggestsNewTargets')));
+      expect(RoutineTemplateDto.fromJson(on).suggestsNewTargets, isTrue);
+    });
+
     test('empty bundle round-trips', () {
       final bundle = RoutineBundleMessage(const []);
       final decoded = RoutineBundleMessage.fromPayload(bundle.toPayload());
