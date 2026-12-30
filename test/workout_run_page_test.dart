@@ -499,16 +499,42 @@ void main() {
       ],
     );
     await pumpRun(tester, routineId: r.syncId);
+    await tester.tap(find.text('Done'));
+    await settle(tester);
 
     await tester.tap(find.text('Finish'));
     await settle(tester);
     expect(find.text('Finish workout?'), findsOneWidget);
-    expect(find.text('2 sets are still unlogged.'), findsOneWidget);
+    expect(find.text('1 set is still unlogged.'), findsOneWidget);
 
     // Backing out leaves the session running.
     await tester.tap(find.text('Cancel'));
     await settle(tester);
     expect((await onlyWorkout(tester)).endedAt, isNull);
+
+    await disposeTree(tester);
+  });
+
+  testWidgets('Finish waits for a logged set', (tester) async {
+    final r = await seedRoutine(
+      name: 'Push',
+      exercises: [
+        (exercise: 'Bench', sets: [(8, 60.0)], group: null),
+      ],
+    );
+    await pumpRun(tester, routineId: r.syncId);
+    bool finishIsLive() => tester
+        .widget<TextButton>(find.widgetWithText(TextButton, 'Finish'))
+        .enabled;
+    expect(finishIsLive(), isFalse);
+
+    await tester.tap(find.text('Done'));
+    await settle(tester);
+    expect(finishIsLive(), isTrue);
+
+    await tester.tap(find.text('Undo set'));
+    await settle(tester);
+    expect(finishIsLive(), isFalse);
 
     await disposeTree(tester);
   });

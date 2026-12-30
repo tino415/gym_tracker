@@ -91,7 +91,7 @@ class _WorkoutRunPageState extends ConsumerState<WorkoutRunPage>
 
   /// Set once finish/discard has stopped the service. Re-issuing `clearTimer`
   /// after that would `startService` a fresh, orphaned instance, so teardown
-  /// checks this first — same guard as the watch run page.
+  /// checks this first.
   bool _serviceStopped = false;
 
   Timer? _timer;
@@ -722,7 +722,10 @@ class _WorkoutRunPageState extends ConsumerState<WorkoutRunPage>
       appBar: AppBar(
         title: Text(_routineName()),
         actions: [
-          TextButton(onPressed: _finish, child: Text(context.l10n.runFinish)),
+          TextButton(
+            onPressed: snap.hasLoggedSet ? _finish : null,
+            child: Text(context.l10n.runFinish),
+          ),
           PopupMenuButton<String>(
             onSelected: (v) {
               if (v == 'discard') _discard();

@@ -3,6 +3,16 @@
 ## Watch run page lifecycle (`lib/watch/watch_run_page.dart`)
 Subscribes to `db.watchFullWorkout(workoutId)`. The listener has a `_initialLoadDone` gate: only the first emission seeds `_exerciseIdx`/`_setIdx` and calls `_loadCurrentSetTargets`. Subsequent emissions update the snapshot for badges but **must not** reload targets, otherwise concurrent DB writes (sync push, rename, completion toggle) would cancel any active rest/countdown timer. If you add new logic that reacts to snapshot changes, keep target reloads gated behind explicit user navigation, never the stream.
 
+The running rest or hold is kept as one record in SharedPreferences (`active_countdown_store.dart`): the workout, the kind, the timed set or the set after the rest, the end as a clock time, and a timed set's changed target. `_saveCountdown` writes it when a countdown starts, moves or ends, never on a tick and never from `dispose`, so it survives both a swipe back and a killed app. On Resume the first emission restores it: the position and target first, then the one `_loadCurrentSetTargets()`, then the timer.
+
+Leaving the run page does not cancel the native countdown, so the watch still buzzes at its end. On the first emission the page arms the restored countdown again, or cancels the native one when nothing is restored, so a countdown that no longer applies never buzzes into the workout. Finish and Discard stop the service, and the countdown with it. A force-stopped or killed app cannot buzz.
+
+The app does not record why it stopped, but Android does. It keeps only the most recent stops, so read them soon after one:
+
+```bash
+adb -s <serial> shell dumpsys activity exit-info com.otin.gym_tracker
+```
+
 "Last" follows the values on the face, not only the planned target: a weight or parameter edit refreshes it, and a token guard drops an answer that a newer request overtook. The match rule is in [the data model](data-model.md), item 6. A Choice parameter is picked from a list of its options (`WatchChoicePickerPage`), never stepped.
 
 ## Heart rate on the watch

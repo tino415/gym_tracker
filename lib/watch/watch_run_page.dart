@@ -14,6 +14,7 @@ import '../sync/sync_service.dart';
 import '../sync/workout_bridge.dart';
 import 'heart_rate_thinning.dart';
 import 'set_target_format.dart';
+import 'active_countdown_store.dart';
 import 'circuit_nav.dart';
 import 'watch_alternative_picker_page.dart';
 import 'watch_exercise_preview_page.dart';
@@ -56,6 +57,7 @@ enum _Phase { logSet, rest }
 
 const _timeTargetStep = 5;
 const _setActionHeight = 44.0;
+const _abandonedHoldAfter = Duration(minutes: 10);
 
 class _WatchRunPageState extends ConsumerState<WatchRunPage>
     with WidgetsBindingObserver {
@@ -108,9 +110,8 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
   bool _nativeTimerArmed = false;
   // One-shot guard for the fallback buzz at the time-set's target crossing.
   bool _timeTargetBuzzed = false;
-  // Set once the workout has ended (finish/discard) so dispose() won't re-issue
-  // clearTimer() — which would resurrect the just-stopped foreground service.
-  bool _serviceStopped = false;
+  DateTime? _countdownPausedAt;
+  final _countdownStore = const ActiveCountdownStore();
   StreamSubscription<String>? _timerDoneSub;
 
   String? _workoutId;
@@ -143,7 +144,9 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
   /// sets too, and it survives the page being rebuilt or the workout resumed.
   int? _setWindowStartMs;
 
-  final _pageController = PageController();
+  late final _pageController = PageController(
+    initialPage: widget.resumeWorkoutId != null ? 1 : 0,
+  );
 
   late AppLocalizations _l10n;
 
@@ -240,6 +243,10 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
       if (!mounted) return;
       workoutId = w.syncId;
     }
+    final savedCountdown = widget.resumeWorkoutId != null
+        ? await _countdownStore.readFor(workoutId)
+        : null;
+    if (!mounted) return;
     unawaited(
       WorkoutBridge.instance.start(routineName: _routineName()),
     );
@@ -258,7 +265,15 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
             _exerciseIdx = seed.eIdx;
             _setIdx = seed.sIdx;
           }
+          final countdown = _restorable(savedCountdown);
+          if (countdown != null) _moveToSetOf(countdown);
           _loadCurrentSetTargets();
+          if (countdown != null) {
+            _restartCountdown(countdown);
+          } else {
+            _clearNativeTimer();
+          }
+          if (savedCountdown != null) _saveCountdown();
         }
       });
     });
@@ -266,11 +281,13 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
     // _goTo / _closeRest.
     _setWindowStartMs = DateTime.now().millisecondsSinceEpoch;
     setState(() => _workoutId = workoutId);
-    _pageController.animateToPage(
-      1,
-      duration: const Duration(milliseconds: 250),
-      curve: Curves.easeOut,
-    );
+    if (widget.resumeWorkoutId == null) {
+      _pageController.animateToPage(
+        1,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOut,
+      );
+    }
   }
 
   @override
@@ -281,10 +298,6 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
     _hrSub?.cancel();
     _timerDoneSub?.cancel();
     _snapshotSub?.cancel();
-    // Cancel any pending native vibration so it can't fire after we're gone —
-    // but not if we already stopped the service (finish/discard). Re-issuing
-    // clearTimer after stop would startService a fresh, orphaned instance.
-    if (!_serviceStopped) unawaited(WorkoutBridge.instance.clearTimer());
     _pageController.dispose();
     _countdownVN.dispose();
     super.dispose();
@@ -297,6 +310,7 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
     // display to the correct value — or, if the anchor has already passed,
     // complete now (native already vibrated while we were paused).
     if (state != AppLifecycleState.resumed) return;
+    if (_countdownPausedAt != null) return;
     final now = clock.now();
     if (_resting) {
       if (now.isAfter(_restEndTime!)) {
@@ -543,7 +557,10 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
 
   void _goTo(int eIdx, int sIdx) {
     _setWindowStartMs = DateTime.now().millisecondsSinceEpoch;
-    if (_resting && !_isDoneForNav(eIdx, sIdx)) _restNext = (eIdx: eIdx, sIdx: sIdx);
+    if (_resting && !_isDoneForNav(eIdx, sIdx)) {
+      _restNext = (eIdx: eIdx, sIdx: sIdx);
+      _saveCountdown();
+    }
     setState(() {
       _exerciseIdx = eIdx;
       _setIdx = sIdx;
@@ -586,6 +603,7 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
       await db.deleteSetCompletionFor(workoutId: workoutId, workoutSetId: wsId);
       return;
     }
+    final elapsed = max(0, _timeStartTarget - _timeRemainingNow);
     // Per-set HR, scored from the stored series over this set's work interval
     // (not rest, not pre-start) so it reflects effort rather than recovery.
     // Absent semantics so re-Done with no new samples preserves a
@@ -605,7 +623,6 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
       }
     }
     final kind = _currentKind();
-    final elapsed = max(0, _timeStartTarget - _shownTimeRemaining);
     // One countdown at a time: the rest that follows needs the native slot.
     _stopHold();
     if (kind == exerciseKindTime) {
@@ -738,10 +755,8 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
   }
 
   void _tickCountdown() {
-    final now = clock.now();
     if (_resting) {
-      final remaining =
-          (_restEndTime!.difference(now).inMilliseconds / 1000).ceil();
+      final remaining = _secondsUntil(_restEndTime!);
       if (remaining <= 0) {
         _onRestElapsed();
       } else {
@@ -754,8 +769,7 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
       // matches the rest display and shows the target for its full first
       // second. The native vibration fires once at the target; if it wasn't
       // armed, buzz here at the 0 crossing instead.
-      final remaining =
-          (_timeEndTime!.difference(now).inMilliseconds / 1000).ceil();
+      final remaining = _secondsUntil(_timeEndTime!);
       setState(() => _holdSecondsLeft = remaining);
       _publishCountdown();
       if (remaining <= 0 && !_timeTargetBuzzed) {
@@ -797,6 +811,123 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
     unawaited(WorkoutBridge.instance.clearTimer());
   }
 
+  // --- Countdown kept across a restart ------------------------------------
+
+  void _saveCountdown() {
+    final countdown = _runningCountdown();
+    unawaited(
+      countdown == null
+          ? _countdownStore.clear()
+          : _countdownStore.save(countdown),
+    );
+  }
+
+  ActiveCountdown? _runningCountdown() {
+    final workoutId = _workoutId;
+    if (workoutId == null) return null;
+    if (_resting) {
+      final next = _restNext;
+      final setId = next == null ? null : _workoutSetIdAt(next.eIdx, next.sIdx);
+      if (setId == null) return null;
+      return ActiveCountdown(
+        workoutId: workoutId,
+        kind: kTimerKindRest,
+        setId: setId,
+        end: _restEndTime!,
+      );
+    }
+    if (_holding) {
+      return ActiveCountdown(
+        workoutId: workoutId,
+        kind: kTimerKindTime,
+        setId: _holdSetId!,
+        end: _timeEndTime!,
+        raisedTarget: _timeTargetOverrides[_holdSetId],
+      );
+    }
+    return null;
+  }
+
+  ActiveCountdown? _restorable(ActiveCountdown? saved) {
+    final pos = _positionOfSet(saved?.setId);
+    if (saved == null || pos == null) return null;
+    final restorable = switch (saved.kind) {
+      kTimerKindRest => !_isCompletedAt(pos.eIdx, pos.sIdx),
+      kTimerKindTime =>
+        _snapshot!.exercises[pos.eIdx].kind == exerciseKindTime &&
+            clock.now().difference(saved.end) <= _abandonedHoldAfter,
+      _ => false,
+    };
+    return restorable ? saved : null;
+  }
+
+  void _moveToSetOf(ActiveCountdown countdown) {
+    final pos = _positionOfSet(countdown.setId)!;
+    _exerciseIdx = pos.eIdx;
+    _setIdx = pos.sIdx;
+    final raisedTarget = countdown.raisedTarget;
+    if (raisedTarget != null) {
+      _timeTargetOverrides[countdown.setId] = raisedTarget;
+    }
+  }
+
+  void _restartCountdown(ActiveCountdown countdown) {
+    final secondsLeft = _secondsUntil(countdown.end);
+    final ahead = secondsLeft > 0;
+    if (countdown.kind == kTimerKindRest) {
+      if (!ahead) return;
+      _restEndTime = countdown.end;
+      _restNext = (eIdx: _exerciseIdx, sIdx: _setIdx);
+      _restSecondsLeft = secondsLeft;
+      _phase = _Phase.rest;
+    } else {
+      _timeEndTime = countdown.end;
+      _holdSetId = countdown.setId;
+      _holdSecondsLeft = secondsLeft;
+      _timeTargetBuzzed = !ahead;
+    }
+    _publishCountdown();
+    _armNativeTimer(countdown.kind, countdown.end, schedule: ahead);
+    _startUiTicker();
+  }
+
+  // --- Countdown held still behind a dialog -------------------------------
+
+  Future<bool> _askWithCountdownPaused(Future<bool> Function() ask) async {
+    _pauseCountdown();
+    final confirmed = await ask();
+    final pausedAt = _countdownPausedAt;
+    _countdownPausedAt = null;
+    if (mounted && !confirmed && pausedAt != null) {
+      _continueCountdown(clock.now().difference(pausedAt));
+    }
+    return confirmed;
+  }
+
+  void _pauseCountdown() {
+    if (!_resting && !_holding) return;
+    _countdownPausedAt = clock.now();
+    _timer?.cancel();
+    _clearNativeTimer();
+  }
+
+  void _continueCountdown(Duration paused) {
+    final kind = _resting ? kTimerKindRest : kTimerKindTime;
+    final end = (_restEndTime ?? _timeEndTime!).add(paused);
+    if (_resting) {
+      _restEndTime = end;
+    } else {
+      _timeEndTime = end;
+    }
+    _armNativeTimer(kind, end, schedule: end.isAfter(clock.now()));
+    _saveCountdown();
+    _startUiTicker();
+    _tickCountdown();
+  }
+
+  int _secondsUntil(DateTime end) =>
+      (end.difference(clock.now()).inMilliseconds / 1000).ceil();
+
   bool get _resting => _restEndTime != null;
 
   void _startRest(int seconds, ({int eIdx, int sIdx}) next) {
@@ -812,6 +943,7 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
     // A zero-length rest has no future instant to schedule — completion (and
     // its fallback buzz) is handled by the immediate Dart tick.
     _armNativeTimer(kTimerKindRest, end, schedule: seconds > 0);
+    _saveCountdown();
     _startUiTicker();
   }
 
@@ -820,7 +952,7 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
   // anchor first makes this idempotent, so whichever of the Dart ticker /
   // native event / resume reconciliation arrives first wins.
   void _onRestElapsed() {
-    if (!_resting) return;
+    if (!_resting || _countdownPausedAt != null) return;
     if (!_nativeTimerArmed) HapticFeedback.heavyImpact();
     _nativeTimerArmed = false;
     _closeRest();
@@ -855,8 +987,10 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
   void _endRestQuietly() {
     _restEndTime = null;
     _restNext = null;
+    _countdownPausedAt = null;
     _timer?.cancel();
     _publishCountdown();
+    _saveCountdown();
   }
 
   ({int eIdx, int sIdx})? _setAfterRest() {
@@ -874,11 +1008,10 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
     var end = _restEndTime!.add(Duration(seconds: delta));
     if (end.isBefore(floor)) end = floor;
     _restEndTime = end;
-    final remaining =
-        (end.difference(clock.now()).inMilliseconds / 1000).ceil();
-    setState(() => _restSecondsLeft = remaining);
+    setState(() => _restSecondsLeft = _secondsUntil(end));
     _publishCountdown();
     _armNativeTimer(kTimerKindRest, end);
+    _saveCountdown();
   }
 
   // --- Time-based set countdown ------------------------------------------
@@ -890,12 +1023,15 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
   int get _shownTimeRemaining =>
       _holdingHere ? _holdSecondsLeft : _timeRemaining;
 
+  int get _timeRemainingNow =>
+      _holdingHere ? _secondsUntil(_timeEndTime!) : _timeRemaining;
+
   void _toggleTimeRun() {
     final setId = _currentWorkoutSetId();
     if (setId == null) return;
     if (_holdingHere) {
       setState(() {
-        _timeRemaining = _holdSecondsLeft;
+        _timeRemaining = _timeRemainingNow;
         _stopHold();
       });
       return;
@@ -915,6 +1051,7 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
     setState(() {});
     _publishCountdown();
     _armNativeTimer(kTimerKindTime, end, schedule: secs > 0);
+    _saveCountdown();
     _startUiTicker();
   }
 
@@ -941,15 +1078,23 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
       _clearNativeTimer();
     }
     _publishCountdown();
+    _saveCountdown();
   }
 
   void _stopHold() {
     if (!_holding) return;
     _timeEndTime = null;
     _holdSetId = null;
+    _countdownPausedAt = null;
     _timer?.cancel();
     _clearNativeTimer();
     _publishCountdown();
+    _saveCountdown();
+  }
+
+  void _endCountdown() {
+    _stopHold();
+    if (_resting) _endRest();
   }
 
   void _showHoldSet() {
@@ -988,9 +1133,11 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
     // dialog await (mounted-check below guards against a late dispose).
     final navigator = Navigator.of(context);
     final db = ref.read(databaseProvider);
-    final ok = await DiscardDialog.show(context, routineName: _routineName());
+    final ok = await _askWithCountdownPaused(
+      () => DiscardDialog.show(context, routineName: _routineName()),
+    );
     if (!ok) return;
-    _timer?.cancel();
+    if (mounted) _endCountdown();
     // Don't await — cancel takes effect immediately; awaiting can stall the
     // navigation behind a Drift bookkeeping future.
     unawaited(_snapshotSub?.cancel());
@@ -1002,7 +1149,6 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
       if (navigator.canPop()) navigator.pop();
     });
     unawaited(db.deleteWorkout(workoutId));
-    _serviceStopped = true;
     unawaited(WorkoutBridge.instance.stop());
   }
 
@@ -1011,10 +1157,12 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
   Future<void> _confirmFinish() async {
     final unresolved = _unresolvedSetCount();
     if (unresolved > 0) {
-      final ok = await ConfirmDialog.show(
-        context,
-        title: _l10n.runFinishTitle,
-        subtitle: _l10n.runUnloggedSets(unresolved),
+      final ok = await _askWithCountdownPaused(
+        () => ConfirmDialog.show(
+          context,
+          title: _l10n.runFinishTitle,
+          subtitle: _l10n.runUnloggedSets(unresolved),
+        ),
       );
       if (!ok || !mounted) return;
     }
@@ -1024,7 +1172,7 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
   Future<void> _finishWorkout() async {
     final workoutId = _workoutId;
     if (workoutId == null) return;
-    _timer?.cancel();
+    _endCountdown();
     final db = ref.read(databaseProvider);
     // Session heart rate, time-weighted over the whole stored series — the same
     // rows Health Connect is handed, so the app's own summary and what Samsung
@@ -1057,7 +1205,6 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
       maxHeartRate: workoutMax,
     );
     unawaited(ref.read(syncServiceProvider).pushWorkout(workoutId));
-    _serviceStopped = true;
     unawaited(WorkoutBridge.instance.stop());
     if (!mounted) return;
     Navigator.of(context).pushReplacement(
@@ -1208,8 +1355,8 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
         ),
       );
     }
-    final onExerciseList = !_pageController.hasClients ||
-        (_pageController.page ?? _pageController.initialPage.toDouble()) < 0.5;
+    final page = _pageController.hasClients ? _pageController.page : null;
+    final onExerciseList = (page ?? _pageController.initialPage) < 0.5;
     return PopScope(
       canPop: _workoutId == null || onExerciseList || widget.ambient,
       onPopInvokedWithResult: (didPop, _) {
@@ -1236,7 +1383,9 @@ class _WatchRunPageState extends ConsumerState<WatchRunPage>
                       started: _workoutId != null,
                       onPick: _openExercisePreview,
                       onStart: _startWorkout,
-                      onFinish: _confirmFinish,
+                      onFinish: _snapshot?.hasLoggedSet ?? false
+                          ? _confirmFinish
+                          : null,
                       onDiscard: _confirmDiscard,
                     ),
                     _buildRunPane(context),
@@ -2363,7 +2512,7 @@ class _ExerciseListView extends StatelessWidget {
   final bool started;
   final void Function(int eIdx) onPick;
   final VoidCallback onStart;
-  final VoidCallback onFinish;
+  final VoidCallback? onFinish;
   final VoidCallback onDiscard;
 
   @override
