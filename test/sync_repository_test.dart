@@ -12,6 +12,7 @@ RoutineBundleMessage _bundle({
   String routineName = 'Push day',
   String exerciseName = 'Bench Press',
   double targetWeightKg = 50,
+  bool suggestsNewTargets = true,
 }) {
   return RoutineBundleMessage([
     RoutineTemplateDto(
@@ -19,6 +20,7 @@ RoutineBundleMessage _bundle({
       name: routineName,
       version: version,
       createdAtMs: DateTime.utc(2026, 1, 1).millisecondsSinceEpoch,
+      suggestsNewTargets: suggestsNewTargets,
       exercises: [
         RoutineExerciseDto(
           syncId: 're-1',
@@ -148,6 +150,25 @@ void main() {
           .getSingle();
       expect(synced.name, 'Bench Press');
     });
+  });
+
+  test('the suggestions switch travels with a new and a known routine',
+      () async {
+    Future<bool> exported() async =>
+        (await repo.exportAllRoutines()).single.suggestsNewTargets;
+
+    await repo.applyRoutineBundle(
+      _bundle(version: 1, suggestsNewTargets: false),
+    );
+    expect(await exported(), isFalse);
+
+    await repo.applyRoutineBundle(_bundle(version: 2));
+    expect(await exported(), isTrue);
+
+    await repo.applyRoutineBundle(
+      _bundle(version: 3, suggestsNewTargets: false),
+    );
+    expect(await exported(), isFalse);
   });
 
   group('tombstone LWW', () {

@@ -20,6 +20,7 @@ abstract class RoutineRepository {
   // Routine mutations
   Future<Routine> createRoutine(String name);
   Future<void> renameRoutine(String id, String name);
+  Future<void> setSuggestsNewTargets(String routineId, bool value);
   Future<void> deleteRoutine(String id);
 
   // Routine-exercise mutations
@@ -51,6 +52,15 @@ abstract class RoutineRepository {
     ParamValues? targetParams,
   });
   Future<void> deletePlannedSet(String id);
+
+  /// Replace every target of the suggestion's exercise at once, only while its
+  /// planned sets are exactly [from]. Returns whether it wrote. Swap the maps
+  /// to undo.
+  Future<bool> replaceTargets(
+    TargetSuggestion suggestion, {
+    required Map<String, TargetValues> from,
+    required Map<String, TargetValues> to,
+  });
 
   // Alternative mutations
   Future<RoutineExerciseAlternative> addRoutineExerciseAlternative({
@@ -125,7 +135,7 @@ abstract class WorkoutRepository {
   Stream<List<Workout>> watchRecentWorkouts();
   Stream<Workout?> watchInProgressWorkout();
   Stream<FullWorkout?> watchFullWorkout(String workoutId);
-  Future<List<WorkoutImprovement>> findWorkoutImprovements(String workoutId);
+  Future<List<TargetSuggestion>> findTargetSuggestions(String workoutId);
 
   /// What was last logged for [exerciseId] at the [difficulty] values,
   /// ignoring [excludeWorkoutId] (the live session) and any unfinished or
@@ -148,7 +158,6 @@ abstract class WorkoutRepository {
     required DateTime startedAt,
     DateTime? endedAt,
   });
-  Future<void> applyWorkoutImprovements(String workoutId);
   Future<void> updateWorkoutTimes({
     required String workoutId,
     required DateTime startedAt,

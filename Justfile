@@ -101,7 +101,8 @@ test-web:
       test/health_upload_consent_test.dart \
       test/selectable_on_web_test.dart \
       test/sync_codec_test.dart \
-      test/sync_payload_guard_test.dart
+      test/sync_payload_guard_test.dart \
+      test/target_suggestion_test.dart
 
 # A single test file, e.g. `just test-file test/database_test.dart`
 test-file file:

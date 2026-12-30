@@ -372,64 +372,50 @@
   "historyWeight": "Weight",
   "historyReps": "Reps",
   "historySave": "Save",
-  "historyImprovementsHeadline": "{count, plural, =1{1 set exceeded their target} other{{count} sets exceeded their target}}",
-  "@historyImprovementsHeadline": {
+  "historyTargetsReached": "{count, plural, =1{You reached your target on 1 exercise. Raise it for next time?} other{You reached your target on {count} exercises. Raise it for next time?}}",
+  "@historyTargetsReached": {
     "placeholders": {
       "count": {
         "type": "int"
       }
     }
   },
-  "historyAndMore": "…and {extra} more",
-  "@historyAndMore": {
+  "historyRaiseReps": "+1 rep",
+  "historyRaiseWeight": "+{weight} kg",
+  "@historyRaiseWeight": {
     "placeholders": {
-      "extra": {
+      "weight": {
+        "type": "String"
+      }
+    }
+  },
+  "historyRaiseSeconds": "+{seconds} s",
+  "@historyRaiseSeconds": {
+    "placeholders": {
+      "seconds": {
         "type": "int"
       }
     }
   },
+  "historyUseWhatYouDid": "Use what you did",
+  "historyYouDid": "You did {sets}",
+  "@historyYouDid": {
+    "placeholders": {
+      "sets": {
+        "type": "String"
+      }
+    }
+  },
+  "historyTargetNow": "Now {target}",
+  "@historyTargetNow": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "historyUndo": "Undo",
   "historyDismiss": "Dismiss",
-  "historyApply": "Apply",
-  "historyImprovementTime": "{name} · set {set} · {oldSeconds}s → {newSeconds}s",
-  "@historyImprovementTime": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      },
-      "set": {
-        "type": "int"
-      },
-      "oldSeconds": {
-        "type": "String"
-      },
-      "newSeconds": {
-        "type": "String"
-      }
-    }
-  },
-  "historyImprovementReps": "{name} · set {set} · {oldReps}×{oldWeight} → {newReps}×{newWeight}",
-  "@historyImprovementReps": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      },
-      "set": {
-        "type": "int"
-      },
-      "oldReps": {
-        "type": "String"
-      },
-      "oldWeight": {
-        "type": "String"
-      },
-      "newReps": {
-        "type": "String"
-      },
-      "newWeight": {
-        "type": "String"
-      }
-    }
-  },
   "historySecondsActual": "{seconds} s",
   "@historySecondsActual": {
     "placeholders": {
@@ -896,6 +882,8 @@
       }
     }
   },
+  "routineSuggestTargets": "Suggest new targets after a workout",
+  "routineSuggestTargetsHint": "For each exercise where every set reached its target",
   "routineBackToRoutine": "Back to routine",
   "routineCircuitWithPrevious": "Circuit with previous",
   "routineSets": "Sets",

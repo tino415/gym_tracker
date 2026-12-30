@@ -119,6 +119,7 @@ class RoutineTemplateDto {
     required this.createdAtMs,
     required this.exercises,
     this.deletedAtMs,
+    this.suggestsNewTargets = true,
   });
 
   final String syncId;
@@ -130,6 +131,7 @@ class RoutineTemplateDto {
   // instant). Carried in the ordinary bundle so deletions arbitrate by
   // [version] like edits; a tombstone's [exercises] is empty.
   final int? deletedAtMs;
+  final bool suggestsNewTargets;
 
   Map<String, Object?> toJson() => {
     'syncId': syncId,
@@ -138,6 +140,9 @@ class RoutineTemplateDto {
     'createdAtMs': createdAtMs,
     'exercises': exercises.map((e) => e.toJson()).toList(),
     'deletedAtMs': deletedAtMs,
+    // Written only when off, so a routine that never touched the switch keeps
+    // the document it already has.
+    if (!suggestsNewTargets) 'suggestsNewTargets': false,
   };
 
   factory RoutineTemplateDto.fromJson(Map<String, Object?> json) {
@@ -148,6 +153,7 @@ class RoutineTemplateDto {
       version: (json['version']! as num).toInt(),
       createdAtMs: (json['createdAtMs']! as num).toInt(),
       deletedAtMs: (json['deletedAtMs'] as num?)?.toInt(),
+      suggestsNewTargets: json['suggestsNewTargets'] as bool? ?? true,
       exercises: raw
           .map(
             (m) =>

@@ -15,7 +15,7 @@ void main() {
   late AppDatabase db;
 
   setUp(() {
-    // The improvements banner reads a dismissal flag on mount.
+    // The target suggestions card reads a dismissal flag on mount.
     SharedPreferences.setMockInitialValues({});
     db = AppDatabase.forTesting(NativeDatabase.memory());
   });

@@ -87,6 +87,7 @@ class SyncRepository {
           name: full.routine.name,
           version: full.routine.version,
           createdAtMs: full.routine.createdAt.millisecondsSinceEpoch,
+          suggestsNewTargets: full.routine.suggestsNewTargets,
           exercises: exDtos,
         ),
       );
@@ -295,6 +296,7 @@ class SyncRepository {
               name: dto.name,
               createdAt: DateTime.fromMillisecondsSinceEpoch(dto.createdAtMs),
               version: Value(dto.version),
+              suggestsNewTargets: Value(dto.suggestsNewTargets),
             ),
           );
     } else {
@@ -308,6 +310,7 @@ class SyncRepository {
             DateTime.fromMillisecondsSinceEpoch(dto.createdAtMs),
           ),
           version: Value(dto.version),
+          suggestsNewTargets: Value(dto.suggestsNewTargets),
           // A non-tombstone edit at version ≥ local revives a tombstoned
           // routine (legitimate re-author); clear the marker.
           deletedAt: const Value(null),

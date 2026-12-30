@@ -14,6 +14,29 @@ void main() {
     await db.close();
   });
 
+  /// Logs one result per set of [exercise], in set order; a null logs nothing.
+  Future<void> logSets(
+    String workoutId,
+    List<TargetValues?> results, {
+    String exercise = 'Bench',
+  }) async {
+    final workout = await db.loadFullWorkout(workoutId);
+    final sets = workout!.exercises
+        .firstWhere((e) => e.workoutExercise.exerciseName == exercise)
+        .sets;
+    for (final (index, result) in results.indexed) {
+      if (result == null) continue;
+      await db.upsertSetCompletion(
+        workoutId: workoutId,
+        workoutSetId: sets[index].workoutSet.syncId,
+        actualReps: result.reps,
+        actualWeightKg: result.weightKg,
+        actualSeconds: result.seconds,
+        actualParams: result.params,
+      );
+    }
+  }
+
   /// Pins the phone/watch ordering. The Firestore repository sorted the other
   /// way, so a routine created on the web showed up last there and first here;
   /// `firestore_routine_repository_test.dart` pins that half.
@@ -1439,225 +1462,49 @@ void main() {
     });
   });
 
-  group('findWorkoutImprovements / applyWorkoutImprovements', () {
-    Future<({String workoutId, String exerciseId, String routineId, String reId})>
-        seedSingleSet({
-      int targetReps = 5,
-      double targetWeightKg = 80,
+  group('findTargetSuggestions / replaceTargets', () {
+    /// A routine with one exercise of [sets], and a finished workout of it with
+    /// each set logged as [done]; a null leaves that set without a result.
+    Future<({String workoutId, String routineId, String exerciseId, String reId})>
+        seedFinished({
+      List<TargetValues> sets = const [TargetValues(reps: 5, weightKg: 80)],
+      List<TargetValues?>? done,
+      String kind = exerciseKindReps,
+      bool finished = true,
     }) async {
-      final bench = await db.createExercise('Bench');
+      final bench = await db.createExercise('Bench', kind: kind);
       final routine = await db.createRoutine('Push');
       final re = await db.addExerciseToRoutine(
         routineId: routine.syncId,
         exerciseId: bench.syncId,
       );
-      await db.addPlannedSet(
-        routineExerciseId: re.syncId,
-        targetReps: targetReps,
-        targetWeightKg: targetWeightKg,
-      );
+      for (final set in sets) {
+        await db.addPlannedSet(
+          routineExerciseId: re.syncId,
+          targetReps: set.reps,
+          targetWeightKg: set.weightKg,
+          targetSeconds: set.seconds,
+          targetParams: set.params,
+        );
+      }
       final w = await db.startWorkout(routine.syncId);
+      await logSets(w.syncId, done ?? sets);
+      if (finished) await db.finishWorkout(w.syncId);
       return (
         workoutId: w.syncId,
-        exerciseId: bench.syncId,
         routineId: routine.syncId,
+        exerciseId: bench.syncId,
         reId: re.syncId,
       );
     }
 
-    test('detects pure rep increase', () async {
-      final s = await seedSingleSet();
-      final snap = await db.loadFullWorkout(s.workoutId);
-      await db.upsertSetCompletion(
-        workoutId: s.workoutId,
-        workoutSetId: snap!.exercises.single.sets.single.workoutSet.syncId,
-        actualReps: 6,
-        actualWeightKg: 80,
-      );
-      final imps = await db.findWorkoutImprovements(s.workoutId);
-      expect(imps, hasLength(1));
-      expect(imps.single.oldReps, 5);
-      expect(imps.single.newReps, 6);
-      expect(imps.single.targetIsAlternative, isFalse);
-    });
-
-    test('detects pure weight increase', () async {
-      final s = await seedSingleSet();
-      final snap = await db.loadFullWorkout(s.workoutId);
-      await db.upsertSetCompletion(
-        workoutId: s.workoutId,
-        workoutSetId: snap!.exercises.single.sets.single.workoutSet.syncId,
-        actualReps: 5,
-        actualWeightKg: 82.5,
-      );
-      final imps = await db.findWorkoutImprovements(s.workoutId);
-      expect(imps, hasLength(1));
-      expect(imps.single.oldWeightKg, 80);
-      expect(imps.single.newWeightKg, 82.5);
-    });
-
-    test('detects both reps + weight increase', () async {
-      final s = await seedSingleSet();
-      final snap = await db.loadFullWorkout(s.workoutId);
-      await db.upsertSetCompletion(
-        workoutId: s.workoutId,
-        workoutSetId: snap!.exercises.single.sets.single.workoutSet.syncId,
-        actualReps: 6,
-        actualWeightKg: 82.5,
-      );
-      final imps = await db.findWorkoutImprovements(s.workoutId);
-      expect(imps, hasLength(1));
-    });
-
-    test('ignores equal performance and regressions', () async {
-      final s = await seedSingleSet();
-      final snap = await db.loadFullWorkout(s.workoutId);
-      // Equal.
-      await db.upsertSetCompletion(
-        workoutId: s.workoutId,
-        workoutSetId: snap!.exercises.single.sets.single.workoutSet.syncId,
-        actualReps: 5,
-        actualWeightKg: 80,
-      );
-      expect(await db.findWorkoutImprovements(s.workoutId), isEmpty);
-      // Regression.
-      await db.upsertSetCompletion(
-        workoutId: s.workoutId,
-        workoutSetId: snap.exercises.single.sets.single.workoutSet.syncId,
-        actualReps: 4,
-        actualWeightKg: 80,
-      );
-      expect(await db.findWorkoutImprovements(s.workoutId), isEmpty);
-    });
-
-    test('ignores ambiguous swap (more reps, less weight)', () async {
-      final s = await seedSingleSet();
-      final snap = await db.loadFullWorkout(s.workoutId);
-      await db.upsertSetCompletion(
-        workoutId: s.workoutId,
-        workoutSetId: snap!.exercises.single.sets.single.workoutSet.syncId,
-        actualReps: 8,
-        actualWeightKg: 70,
-      );
-      expect(await db.findWorkoutImprovements(s.workoutId), isEmpty);
-    });
-
-    test('returns empty when routineId is null', () async {
-      final s = await seedSingleSet();
-      final snap = await db.loadFullWorkout(s.workoutId);
-      await db.upsertSetCompletion(
-        workoutId: s.workoutId,
-        workoutSetId: snap!.exercises.single.sets.single.workoutSet.syncId,
-        actualReps: 6,
-        actualWeightKg: 80,
-      );
-      await db.deleteRoutine(s.routineId);
-      expect(await db.findWorkoutImprovements(s.workoutId), isEmpty);
-    });
-
-    test('skips ad-hoc exercises (routineExerciseId null)', () async {
-      final bench = await db.createExercise('Bench');
-      final routine = await db.createRoutine('Push');
-      final re = await db.addExerciseToRoutine(
-        routineId: routine.syncId,
-        exerciseId: bench.syncId,
-      );
-      await db.addPlannedSet(
-        routineExerciseId: re.syncId,
-        targetReps: 5,
-        targetWeightKg: 80,
-      );
-      final workout = await db.startWorkout(routine.syncId);
-
-      // Ad-hoc add.
-      final extra = await db.createExercise('Curl');
-      final adhocWe = await db.addWorkoutExercise(
-        workoutId: workout.syncId,
-        exerciseId: extra.syncId,
-      );
-      final adhocWs = await db.addWorkoutSet(
-        workoutExerciseId: adhocWe.syncId,
-        targetReps: 10,
-        targetWeightKg: 15,
-      );
-      await db.upsertSetCompletion(
-        workoutId: workout.syncId,
-        workoutSetId: adhocWs.syncId,
-        actualReps: 12,
-        actualWeightKg: 15,
-      );
-      final imps = await db.findWorkoutImprovements(workout.syncId);
-      expect(imps.where((i) => i.exerciseName == 'Curl'), isEmpty);
-    });
-
-    test('time-kind: seconds increase detected, equal ignored', () async {
-      final plank =
-          await db.createExercise('Plank', kind: exerciseKindTime);
-      final routine = await db.createRoutine('Core');
-      final re = await db.addExerciseToRoutine(
-        routineId: routine.syncId,
-        exerciseId: plank.syncId,
-      );
-      await db.addPlannedSet(routineExerciseId: re.syncId, targetSeconds: 45);
-      final w = await db.startWorkout(routine.syncId);
-      final snap = await db.loadFullWorkout(w.syncId);
-
-      // Equal.
-      await db.upsertSetCompletion(
-        workoutId: w.syncId,
-        workoutSetId: snap!.exercises.single.sets.single.workoutSet.syncId,
-        actualSeconds: 45,
-      );
-      expect(await db.findWorkoutImprovements(w.syncId), isEmpty);
-
-      // Improvement.
-      await db.upsertSetCompletion(
-        workoutId: w.syncId,
-        workoutSetId: snap.exercises.single.sets.single.workoutSet.syncId,
-        actualSeconds: 60,
-      );
-      final imps = await db.findWorkoutImprovements(w.syncId);
-      expect(imps, hasLength(1));
-      expect(imps.single.newSeconds, 60);
-    });
-
-    test('skips swapped-to alternative that has no planned sets', () async {
-      final bench = await db.createExercise('Bench');
-      final dbBench = await db.createExercise('DB Bench');
-      final routine = await db.createRoutine('Push');
-      final re = await db.addExerciseToRoutine(
-        routineId: routine.syncId,
-        exerciseId: bench.syncId,
-      );
-      await db.addPlannedSet(
-        routineExerciseId: re.syncId,
-        targetReps: 5,
-        targetWeightKg: 80,
-      );
-      await db.addRoutineExerciseAlternative(
-        routineExerciseId: re.syncId,
-        exerciseId: dbBench.syncId,
-      );
-
-      final w = await db.startWorkout(routine.syncId);
-      final snap = await db.loadFullWorkout(w.syncId);
-      final we = snap!.exercises.single.workoutExercise;
-      await db.swapWorkoutExercise(
-        workoutExerciseId: we.syncId,
-        newExerciseId: dbBench.syncId,
-      );
-      // Targets still come from the primary's planned set (no alt sets).
-      final after = await db.loadFullWorkout(w.syncId);
-      await db.upsertSetCompletion(
-        workoutId: w.syncId,
-        workoutSetId: after!.exercises.single.sets.single.workoutSet.syncId,
-        actualReps: 8,
-        actualWeightKg: 35,
-      );
-      expect(await db.findWorkoutImprovements(w.syncId), isEmpty);
-    });
-
-    test('hits alternative planned sets when present', () async {
+    /// The primary with a target of its own, swapped at workout time for an
+    /// alternative with [alternativeSet], logged as [done].
+    Future<({String workoutId, String routineId, String? altSetId})>
+        seedSwapped({
+      TargetValues? alternativeSet,
+      required TargetValues done,
+    }) async {
       final bench = await db.createExercise('Bench');
       final dbBench = await db.createExercise('DB Bench');
       final routine = await db.createRoutine('Push');
@@ -1674,93 +1521,394 @@ void main() {
         routineExerciseId: re.syncId,
         exerciseId: dbBench.syncId,
       );
-      final altPs = await db.addAlternativePlannedSet(
-        alternativeId: alt.syncId,
-        targetReps: 12,
-        targetWeightKg: 32.5,
-      );
-
-      final w = await db.startWorkout(routine.syncId);
-      final snap = await db.loadFullWorkout(w.syncId);
-      final we = snap!.exercises.single.workoutExercise;
-      await db.swapWorkoutExercise(
-        workoutExerciseId: we.syncId,
-        newExerciseId: dbBench.syncId,
-      );
-      final after = await db.loadFullWorkout(w.syncId);
-      await db.upsertSetCompletion(
-        workoutId: w.syncId,
-        workoutSetId: after!.exercises.single.sets.single.workoutSet.syncId,
-        actualReps: 13,
-        actualWeightKg: 32.5,
-      );
-      final imps = await db.findWorkoutImprovements(w.syncId);
-      expect(imps, hasLength(1));
-      expect(imps.single.targetIsAlternative, isTrue);
-      expect(imps.single.targetPlannedSetId, altPs.syncId);
-    });
-
-    test('apply updates primary planned set, idempotent', () async {
-      final s = await seedSingleSet();
-      final snap = await db.loadFullWorkout(s.workoutId);
-      await db.upsertSetCompletion(
-        workoutId: s.workoutId,
-        workoutSetId: snap!.exercises.single.sets.single.workoutSet.syncId,
-        actualReps: 7,
-        actualWeightKg: 82.5,
-      );
-      await db.applyWorkoutImprovements(s.workoutId);
-
-      final full = await db.loadFullRoutine(s.routineId);
-      expect(full!.exercises.single.plannedSets.single.targetReps, 7);
-      expect(full.exercises.single.plannedSets.single.targetWeightKg, 82.5);
-      // Idempotent.
-      expect(await db.findWorkoutImprovements(s.workoutId), isEmpty);
-    });
-
-    test('apply updates alternative planned set', () async {
-      final bench = await db.createExercise('Bench');
-      final dbBench = await db.createExercise('DB Bench');
-      final routine = await db.createRoutine('Push');
-      final re = await db.addExerciseToRoutine(
-        routineId: routine.syncId,
-        exerciseId: bench.syncId,
-      );
-      await db.addPlannedSet(
-        routineExerciseId: re.syncId,
-        targetReps: 5,
-        targetWeightKg: 80,
-      );
-      final alt = await db.addRoutineExerciseAlternative(
-        routineExerciseId: re.syncId,
-        exerciseId: dbBench.syncId,
-      );
-      final altPs = await db.addAlternativePlannedSet(
-        alternativeId: alt.syncId,
-        targetReps: 12,
-        targetWeightKg: 32.5,
-      );
-
+      final altSet = alternativeSet == null
+          ? null
+          : await db.addAlternativePlannedSet(
+              alternativeId: alt.syncId,
+              targetReps: alternativeSet.reps,
+              targetWeightKg: alternativeSet.weightKg,
+            );
       final w = await db.startWorkout(routine.syncId);
       final snap = await db.loadFullWorkout(w.syncId);
       await db.swapWorkoutExercise(
         workoutExerciseId: snap!.exercises.single.workoutExercise.syncId,
         newExerciseId: dbBench.syncId,
       );
-      final after = await db.loadFullWorkout(w.syncId);
-      await db.upsertSetCompletion(
+      await logSets(w.syncId, [done], exercise: 'DB Bench');
+      await db.finishWorkout(w.syncId);
+      return (
         workoutId: w.syncId,
-        workoutSetId: after!.exercises.single.sets.single.workoutSet.syncId,
-        actualReps: 13,
-        actualWeightKg: 35,
+        routineId: routine.syncId,
+        altSetId: altSet?.syncId,
+      );
+    }
+
+    Future<List<PlannedSet>> plannedSetsOf(String routineId) async =>
+        (await db.loadFullRoutine(routineId))!.exercises.single.plannedSets;
+
+    Future<List<PlannedTarget>> targetsOf(
+      String routineId,
+      String exerciseId,
+    ) async => (await db.loadFullRoutine(
+      routineId,
+    ))!.exercises.single.targetsOf(exerciseId);
+
+    Future<int> routineVersion(String routineId) async =>
+        (await db.loadFullRoutine(routineId))!.routine.version;
+
+    test('an exercise done exactly as planned is suggested', () async {
+      final s = await seedFinished();
+      final planned = (await plannedSetsOf(s.routineId)).single;
+
+      final found = (await db.findTargetSuggestions(s.workoutId)).single;
+
+      expect(found.routineId, s.routineId);
+      expect(found.routineExerciseId, s.reId);
+      expect(found.exerciseId, s.exerciseId);
+      expect(found.exerciseName, 'Bench');
+      expect(found.kind, exerciseKindReps);
+      expect(found.current, {
+        planned.syncId: const TargetValues(reps: 5, weightKg: 80),
+      });
+      expect(found.raises, {
+        TargetRaise.reps: {
+          planned.syncId: const TargetValues(reps: 6, weightKg: 80),
+        },
+        TargetRaise.weight: {
+          planned.syncId: const TargetValues(reps: 5, weightKg: 82.5),
+        },
+      });
+    });
+
+    test('a set that beat its target offers what was done', () async {
+      final s = await seedFinished(
+        done: const [TargetValues(reps: 6, weightKg: 82.5)],
       );
 
-      await db.applyWorkoutImprovements(w.syncId);
+      final found = (await db.findTargetSuggestions(s.workoutId)).single;
 
-      final updated = await db.select(db.alternativePlannedSets).get();
-      final row = updated.firstWhere((p) => p.syncId == altPs.syncId);
-      expect(row.targetReps, 13);
-      expect(row.targetWeightKg, 35);
+      expect(found.raises.keys, [TargetRaise.asDone]);
+      expect(
+        found.raises[TargetRaise.asDone]!.values,
+        [const TargetValues(reps: 6, weightKg: 82.5)],
+      );
+    });
+
+    test('a regression or a swap of reps for weight suggests nothing',
+        () async {
+      final fewerReps = await seedFinished(
+        done: const [TargetValues(reps: 4, weightKg: 80)],
+      );
+      expect(await db.findTargetSuggestions(fewerReps.workoutId), isEmpty);
+
+      await logSets(
+        fewerReps.workoutId,
+        const [TargetValues(reps: 8, weightKg: 70)],
+      );
+      expect(await db.findTargetSuggestions(fewerReps.workoutId), isEmpty);
+
+      await logSets(
+        fewerReps.workoutId,
+        const [TargetValues(reps: 5, weightKg: 80)],
+      );
+      expect(await db.findTargetSuggestions(fewerReps.workoutId), hasLength(1));
+    });
+
+    test('one set without a result suggests nothing', () async {
+      final s = await seedFinished(
+        sets: const [
+          TargetValues(reps: 5, weightKg: 80),
+          TargetValues(reps: 5, weightKg: 80),
+        ],
+        done: const [TargetValues(reps: 8, weightKg: 80), null],
+      );
+      expect(await db.findTargetSuggestions(s.workoutId), isEmpty);
+    });
+
+    test('a hold is suggested by its seconds', () async {
+      final s = await seedFinished(
+        kind: exerciseKindTime,
+        sets: const [TargetValues(seconds: 45)],
+      );
+
+      final found = (await db.findTargetSuggestions(s.workoutId)).single;
+
+      expect(found.kind, exerciseKindTime);
+      expect(found.raises.keys, [TargetRaise.seconds]);
+      expect(
+        found.raises[TargetRaise.seconds]!.values,
+        [const TargetValues(seconds: 50)],
+      );
+    });
+
+    test('planned parameters have to be logged as planned', () async {
+      const target = TargetValues(reps: 5, weightKg: 80, params: {'level': 3});
+      final s = await seedFinished(sets: const [target]);
+      expect(
+        (await db.findTargetSuggestions(s.workoutId)).single.current.values,
+        [target],
+      );
+
+      await logSets(s.workoutId, const [
+        TargetValues(reps: 5, weightKg: 80, params: {'level': 4}),
+      ]);
+      expect(await db.findTargetSuggestions(s.workoutId), isEmpty);
+    });
+
+    test('a deleted routine suggests nothing', () async {
+      final s = await seedFinished();
+      expect(await db.findTargetSuggestions(s.workoutId), hasLength(1));
+
+      await db.deleteRoutine(s.routineId);
+
+      expect(await db.findTargetSuggestions(s.workoutId), isEmpty);
+    });
+
+    test('a workout still in progress suggests nothing', () async {
+      final s = await seedFinished(finished: false);
+      expect(await db.findTargetSuggestions(s.workoutId), isEmpty);
+
+      await db.finishWorkout(s.workoutId);
+      expect(await db.findTargetSuggestions(s.workoutId), hasLength(1));
+    });
+
+    test('only the newest finished workout of the routine suggests', () async {
+      final s = await seedFinished();
+      final startedAt =
+          (await db.loadFullWorkout(s.workoutId))!.workout.startedAt;
+      final later = await db.createWorkout(
+        routineId: s.routineId,
+        startedAt: startedAt.add(const Duration(days: 1)),
+      );
+      final other = await db.createRoutine('Pull');
+      await db.createWorkout(
+        routineId: other.syncId,
+        startedAt: startedAt.add(const Duration(days: 2)),
+        endedAt: startedAt.add(const Duration(days: 3)),
+      );
+      expect(
+        await db.findTargetSuggestions(s.workoutId),
+        hasLength(1),
+        reason: 'the later one is unfinished, or of another routine',
+      );
+
+      await db.finishWorkout(later.syncId);
+      expect(await db.findTargetSuggestions(s.workoutId), isEmpty);
+
+      await db.deleteWorkout(later.syncId);
+      expect(await db.findTargetSuggestions(s.workoutId), hasLength(1));
+    });
+
+    test('the switch turns the suggestions off and on', () async {
+      final s = await seedFinished();
+      final before = await routineVersion(s.routineId);
+
+      await db.setSuggestsNewTargets(s.routineId, false);
+      expect(await db.findTargetSuggestions(s.workoutId), isEmpty);
+      expect(await routineVersion(s.routineId), before + 1);
+
+      await db.setSuggestsNewTargets(s.routineId, true);
+      expect(await db.findTargetSuggestions(s.workoutId), hasLength(1));
+      expect(await routineVersion(s.routineId), before + 2);
+    });
+
+    test('a target changed since the workout suggests nothing', () async {
+      final s = await seedFinished(
+        done: const [TargetValues(reps: 8, weightKg: 90)],
+      );
+      final planned = (await plannedSetsOf(s.routineId)).single;
+
+      await db.updatePlannedSet(
+        id: planned.syncId,
+        targetReps: 6,
+        targetWeightKg: 80,
+      );
+
+      expect(await db.findTargetSuggestions(s.workoutId), isEmpty);
+    });
+
+    test('an exercise that became a timed one since the workout suggests nothing',
+        () async {
+      final s = await seedFinished();
+      await db.setExerciseKind(s.exerciseId, exerciseKindTime);
+      expect(await db.findTargetSuggestions(s.workoutId), isEmpty);
+    });
+
+    test('a set added to the routine since the workout suggests nothing',
+        () async {
+      final s = await seedFinished();
+      await db.addPlannedSet(
+        routineExerciseId: s.reId,
+        targetReps: 5,
+        targetWeightKg: 80,
+      );
+      expect(await db.findTargetSuggestions(s.workoutId), isEmpty);
+    });
+
+    test('an exercise or a set added during the workout suggests nothing',
+        () async {
+      final s = await seedFinished(finished: false);
+      final curl = await db.createExercise('Curl');
+      final added = await db.addWorkoutExercise(
+        workoutId: s.workoutId,
+        exerciseId: curl.syncId,
+      );
+      await db.addWorkoutSet(
+        workoutExerciseId: added.syncId,
+        targetReps: 10,
+        targetWeightKg: 15,
+      );
+      final snap = await db.loadFullWorkout(s.workoutId);
+      await db.addWorkoutSet(
+        workoutExerciseId: snap!.exercises.first.workoutExercise.syncId,
+        targetReps: 5,
+        targetWeightKg: 80,
+      );
+      await logSets(s.workoutId, const [TargetValues(reps: 12, weightKg: 15)],
+          exercise: 'Curl');
+      await logSets(s.workoutId, const [
+        TargetValues(reps: 5, weightKg: 80),
+        TargetValues(reps: 9, weightKg: 80),
+      ]);
+      await db.finishWorkout(s.workoutId);
+
+      final found = (await db.findTargetSuggestions(s.workoutId)).single;
+
+      expect(found.exerciseName, 'Bench');
+      expect(found.current, hasLength(1));
+      expect(found.raises.keys.first, TargetRaise.reps);
+    });
+
+    test('an alternative without targets of its own suggests nothing',
+        () async {
+      final s = await seedSwapped(
+        done: const TargetValues(reps: 8, weightKg: 80),
+      );
+      expect(await db.findTargetSuggestions(s.workoutId), isEmpty);
+    });
+
+    test('an alternative raises its own targets', () async {
+      final s = await seedSwapped(
+        alternativeSet: const TargetValues(reps: 12, weightKg: 32.5),
+        done: const TargetValues(reps: 13, weightKg: 35),
+      );
+      final before = await routineVersion(s.routineId);
+
+      final found = (await db.findTargetSuggestions(s.workoutId)).single;
+      expect(found.exerciseName, 'DB Bench');
+      expect(found.current, {
+        s.altSetId: const TargetValues(reps: 12, weightKg: 32.5),
+      });
+
+      final replaced = await db.replaceTargets(
+        found,
+        from: found.current,
+        to: found.raises[TargetRaise.asDone]!,
+      );
+
+      expect(replaced, isTrue);
+      expect(await routineVersion(s.routineId), before + 1);
+      final alternative = await db.select(db.alternativePlannedSets).getSingle();
+      expect(alternative.targetReps, 13);
+      expect(alternative.targetWeightKg, 35);
+      final primary = (await plannedSetsOf(s.routineId)).single;
+      expect(primary.targetReps, 5);
+      expect(primary.targetWeightKg, 80);
+    });
+
+    test('replaceTargets writes every set with one version bump, and undoes it',
+        () async {
+      const targets = [
+        TargetValues(reps: 5, weightKg: 80, params: {'level': 3}),
+        TargetValues(reps: 8),
+      ];
+      final s = await seedFinished(sets: targets);
+      final before = await routineVersion(s.routineId);
+      final found = (await db.findTargetSuggestions(s.workoutId)).single;
+      final raised = found.raises[TargetRaise.reps]!;
+
+      expect(
+        await db.replaceTargets(found, from: found.current, to: raised),
+        isTrue,
+      );
+      final after = await plannedSetsOf(s.routineId);
+      expect(after.map((p) => p.targetReps), [6, 9]);
+      expect(after.map((p) => p.targetWeightKg), [80, null]);
+      expect(after.first.targetParams, {'level': 3});
+      expect(await routineVersion(s.routineId), before + 1);
+      expect(await db.findTargetSuggestions(s.workoutId), isEmpty);
+
+      expect(
+        await db.replaceTargets(found, from: raised, to: found.current),
+        isTrue,
+      );
+      final undone = await plannedSetsOf(s.routineId);
+      expect(undone.map((p) => p.targetReps), [5, 8]);
+      expect(undone.first.targetParams, {'level': 3});
+      expect(await routineVersion(s.routineId), before + 2);
+      expect(await db.findTargetSuggestions(s.workoutId), hasLength(1));
+    });
+
+    test('replaceTargets writes nothing over targets that changed', () async {
+      final s = await seedFinished();
+      final found = (await db.findTargetSuggestions(s.workoutId)).single;
+      final raised = found.raises[TargetRaise.reps]!;
+      Future<void> expectRefused() async {
+        final version = await routineVersion(s.routineId);
+        final before = await targetsOf(s.routineId, s.exerciseId);
+        expect(
+          await db.replaceTargets(found, from: found.current, to: raised),
+          isFalse,
+        );
+        expect(await targetsOf(s.routineId, s.exerciseId), before);
+        expect(await routineVersion(s.routineId), version);
+      }
+
+      final planned = (await plannedSetsOf(s.routineId)).single;
+      await db.updatePlannedSet(
+        id: planned.syncId,
+        targetReps: 5,
+        targetWeightKg: 80,
+        targetParams: const {'level': 3},
+      );
+      await expectRefused();
+
+      await db.updatePlannedSet(
+        id: planned.syncId,
+        targetReps: 5,
+        targetWeightKg: 80,
+      );
+      await db.addPlannedSet(
+        routineExerciseId: s.reId,
+        targetReps: 5,
+        targetWeightKg: 80,
+      );
+      await expectRefused();
+    });
+
+    test('replaceTargets writes nothing once the slot is gone', () async {
+      final s = await seedFinished();
+      final found = (await db.findTargetSuggestions(s.workoutId)).single;
+      await db.removeRoutineExercise(s.reId);
+
+      expect(
+        await db.replaceTargets(
+          found,
+          from: found.current,
+          to: found.raises[TargetRaise.reps]!,
+        ),
+        isFalse,
+      );
+
+      await db.deleteRoutine(s.routineId);
+      expect(
+        await db.replaceTargets(
+          found,
+          from: found.current,
+          to: found.raises[TargetRaise.reps]!,
+        ),
+        isFalse,
+      );
     });
   });
 
@@ -2093,12 +2241,20 @@ void main() {
     });
 
     test('a tombstoned workout is invisible to every read', () async {
-      final (w, _) = await seededWorkout();
+      final (finished, _) = await seededWorkout();
+      await logSets(
+        finished.syncId,
+        const [TargetValues(reps: 5, weightKg: 60)],
+      );
+      await db.finishWorkout(finished.syncId);
+      expect(await db.findTargetSuggestions(finished.syncId), hasLength(1));
+      await db.deleteWorkout(finished.syncId);
+      expect(await db.findTargetSuggestions(finished.syncId), isEmpty);
+      final w = await db.startWorkout(finished.routineId!);
       await db.deleteWorkout(w.syncId);
 
       expect(await db.watchRecentWorkouts().first, isEmpty);
       expect(await db.loadFullWorkout(w.syncId), isNull);
-      expect(await db.findWorkoutImprovements(w.syncId), isEmpty);
       // The one that bites hardest: a tombstone keeps its null endedAt, so
       // without the filter the watch offers "Resume" on a deleted workout.
       expect(await db.watchInProgressWorkout().first, isNull);

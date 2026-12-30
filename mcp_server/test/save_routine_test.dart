@@ -262,6 +262,23 @@ void main() {
     expect(jsonEquals({...after, 'version': 1}, before), isTrue);
   });
 
+  test('a replace keeps the suggestions switch off', () async {
+    final (:uid, :client) = await withPushDay();
+    final created = await stored(uid, 'routines', 'id-1');
+    expect(created, isNot(contains('suggestsNewTargets')));
+    await emulators.putDocument(uid, 'routines', 'id-1', {
+      ...created!,
+      'suggestsNewTargets': false,
+    });
+
+    final result = await save(client, await read(client, 'id-1'));
+
+    expect(result.isError, isNot(true), reason: text(result));
+    final after = await stored(uid, 'routines', 'id-1');
+    expect(after!['version'], 2);
+    expect(after['suggestsNewTargets'], false);
+  });
+
   test('a kept slot keeps its id, its set ids and its alternatives; a new slot gets new ids', () async {
     final (:uid, :client) = await withPushDay();
     final draft = await read(client, 'id-1');

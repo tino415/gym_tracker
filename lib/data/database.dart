@@ -7,9 +7,11 @@ import 'exercise_kind.dart';
 import 'exercise_params.dart';
 import 'exercise_params_converters.dart';
 import 'muscle_seeds.dart';
+import 'target_suggestion.dart';
 
 export 'exercise_kind.dart';
 export 'exercise_params.dart';
+export 'target_suggestion.dart';
 
 part 'database.g.dart';
 
@@ -80,6 +82,8 @@ class Routines extends Table {
   // skip tombstoned rows; a later higher-or-equal-version non-tombstone edit
   // clears it (a legitimate revive). See lib/sync/sync_repository.dart.
   DateTimeColumn get deletedAt => dateTime().nullable()();
+  BoolColumn get suggestsNewTargets =>
+      boolean().withDefault(const Constant(true))();
   @override
   Set<Column> get primaryKey => {syncId};
 }
@@ -400,37 +404,136 @@ class FullWorkoutSet {
   final SetCompletion? completion;
 }
 
-/// One outstanding improvement found in a finished workout: the user's actuals
-/// strictly beat the routine's current target for this set. The phone surfaces
-/// these in a banner on the workout-detail page so the user can promote them
-/// to the routine with one tap.
-class WorkoutImprovement {
-  WorkoutImprovement({
-    required this.exerciseName,
-    required this.kind,
-    required this.setIndex,
-    required this.targetPlannedSetId,
-    required this.targetIsAlternative,
-    required this.oldReps,
-    required this.oldWeightKg,
-    required this.oldSeconds,
-    required this.newReps,
-    required this.newWeightKg,
-    required this.newSeconds,
-  });
-  final String exerciseName;
-  final String kind;
-  final int setIndex;
-  // Either a PlannedSets.syncId or an AlternativePlannedSets.syncId — `targetIsAlternative` discriminates.
-  final String targetPlannedSetId;
-  final bool targetIsAlternative;
-  final int? oldReps;
-  final double? oldWeightKg;
-  final int? oldSeconds;
-  final int? newReps;
-  final double? newWeightKg;
-  final int? newSeconds;
+typedef PlannedTarget = ({String syncId, int setIndex, TargetValues values});
+
+extension SlotTargets on FullRoutineExercise {
+  /// The planned sets that hold the targets of [exerciseId] in this slot, in
+  /// set order: the primary's, or an alternative's own. Empty for an exercise
+  /// the slot does not know and for an alternative without sets of its own.
+  List<PlannedTarget> targetsOf(String exerciseId) {
+    final targets = holdsAsPrimary(exerciseId)
+        ? [
+            for (final s in plannedSets)
+              (
+                syncId: s.syncId,
+                setIndex: s.setIndex,
+                values: TargetValues(
+                  reps: s.targetReps,
+                  weightKg: s.targetWeightKg,
+                  seconds: s.targetSeconds,
+                  params: s.targetParams,
+                ),
+              ),
+          ]
+        : [
+            for (final s in _alternativeSetsOf(exerciseId))
+              (
+                syncId: s.syncId,
+                setIndex: s.setIndex,
+                values: TargetValues(
+                  reps: s.targetReps,
+                  weightKg: s.targetWeightKg,
+                  seconds: s.targetSeconds,
+                  params: s.targetParams,
+                ),
+              ),
+          ];
+    return targets..sort((a, b) => a.setIndex.compareTo(b.setIndex));
+  }
+
+  bool holdsAsPrimary(String exerciseId) =>
+      routineExercise.exerciseId == exerciseId;
+
+  String? kindOf(String exerciseId) => holdsAsPrimary(exerciseId)
+      ? exercise.kind
+      : _alternative(exerciseId)?.exercise.kind;
+
+  List<AlternativePlannedSet> _alternativeSetsOf(String exerciseId) =>
+      _alternative(exerciseId)?.plannedSets ?? const [];
+
+  RoutineAlternative? _alternative(String exerciseId) =>
+      alternatives.where((a) => a.join.exerciseId == exerciseId).firstOrNull;
 }
+
+/// The exercises of [workout] whose targets in [routine] can be raised.
+List<TargetSuggestion> suggestTargetsFor(
+  FullWorkout workout,
+  FullRoutine routine,
+) {
+  final slots = {for (final e in routine.exercises) e.routineExercise.syncId: e};
+  final performed = [...workout.exercises]
+    ..sort(
+      (a, b) => a.workoutExercise.orderIndex.compareTo(
+        b.workoutExercise.orderIndex,
+      ),
+    );
+  return [
+    for (final exercise in performed)
+      if (slots[exercise.workoutExercise.routineExerciseId] case final slot?)
+        ?_suggestTargetsForSlot(slot, exercise),
+  ];
+}
+
+TargetSuggestion? _suggestTargetsForSlot(
+  FullRoutineExercise slot,
+  FullWorkoutExercise performed,
+) {
+  final exerciseId = performed.workoutExercise.exerciseId;
+  if (exerciseId == null || slot.kindOf(exerciseId) != performed.kind) {
+    return null;
+  }
+  final targets = slot.targetsOf(exerciseId);
+  final startedSets = _setsStartedFrom(targets, performed.sets);
+  return suggestTargets(
+    routineId: slot.routineExercise.routineId,
+    routineExerciseId: slot.routineExercise.syncId,
+    exerciseId: exerciseId,
+    exerciseName: performed.workoutExercise.exerciseName,
+    kind: performed.kind,
+    sets: [
+      for (final (i, target) in targets.indexed)
+        (
+          plannedSetId: target.syncId,
+          planned: target.values,
+          atStart: _targetAtStart(startedSets[i]?.workoutSet),
+          done: _loggedValues(startedSets[i]?.completion),
+        ),
+    ],
+  );
+}
+
+/// The workout set of each target, by index. Sets sharing an index pair up in
+/// order, as starting a workout copies them.
+List<FullWorkoutSet?> _setsStartedFrom(
+  List<PlannedTarget> targets,
+  List<FullWorkoutSet> sets,
+) {
+  final left = [...sets];
+  FullWorkoutSet? takeFirst(int setIndex) {
+    final at = left.indexWhere((s) => s.workoutSet.setIndex == setIndex);
+    return at < 0 ? null : left.removeAt(at);
+  }
+
+  return [for (final target in targets) takeFirst(target.setIndex)];
+}
+
+TargetValues? _targetAtStart(WorkoutSet? set) => set == null
+    ? null
+    : TargetValues(
+        reps: set.targetReps,
+        weightKg: set.targetWeightKg,
+        seconds: set.targetSeconds,
+        params: set.targetParams,
+      );
+
+TargetValues? _loggedValues(SetCompletion? completion) => completion == null
+    ? null
+    : TargetValues(
+        reps: completion.actualReps,
+        weightKg: completion.actualWeightKg,
+        seconds: completion.actualSeconds,
+        params: completion.actualParams,
+      );
 
 /// Small key/value store for sync bookkeeping that isn't domain data — e.g. the
 /// account that owns this install's local store (see `sync_ownership.dart`).
@@ -467,7 +570,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 17;
+  int get schemaVersion => 18;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -551,6 +654,9 @@ class AppDatabase extends _$AppDatabase {
         await m.addColumn(workoutExercises, workoutExercises.params);
         await m.addColumn(workoutSets, workoutSets.targetParams);
         await m.addColumn(setCompletions, setCompletions.actualParams);
+      }
+      if (from < 18) {
+        await m.addColumn(routines, routines.suggestsNewTargets);
       }
     },
   );
@@ -939,6 +1045,14 @@ class AppDatabase extends _$AppDatabase {
     );
     await _bumpRoutineVersion(id);
   }
+
+  Future<void> setSuggestsNewTargets(String id, bool value) =>
+      transaction(() async {
+        await (update(routines)..where((t) => t.syncId.equals(id))).write(
+          RoutinesCompanion(suggestsNewTargets: Value(value)),
+        );
+        await _bumpRoutineVersion(id);
+      });
 
   /// Soft-delete: leave a versioned tombstone (`deletedAt` set + bumped
   /// version) so the deletion travels through version-LWW sync like any other
@@ -1781,174 +1895,81 @@ class AppDatabase extends _$AppDatabase {
     ], setIndex: setIndex);
   }
 
-  /// Sets in [workoutId] whose actuals strictly beat the routine's current
-  /// target. Empty when the routine is gone, the workout is purely ad-hoc, or
-  /// nothing exceeded — the phone uses that to hide the banner entirely.
-  Future<List<WorkoutImprovement>> findWorkoutImprovements(String workoutId) async {
-    final w = await (select(
-      workouts,
-    )..where((t) => t.syncId.equals(workoutId))).getSingleOrNull();
-    if (w == null || w.deletedAt != null || w.routineId == null) return const [];
-    final wes = await (select(workoutExercises)
-          ..where((t) => t.workoutId.equals(workoutId))
-          ..orderBy([(t) => OrderingTerm.asc(t.orderIndex)]))
-        .get();
-    final allCompletions = await (select(
-      setCompletions,
-    )..where((t) => t.workoutId.equals(workoutId))).get();
-    final completionByWorkoutSet = {
-      for (final c in allCompletions) c.workoutSetId: c,
+  /// The exercises of a finished workout that reached every target, for the
+  /// newest finished workout of a routine that still suggests new targets.
+  Future<List<TargetSuggestion>> findTargetSuggestions(String workoutId) async {
+    final workout = await loadFullWorkout(workoutId);
+    final routineId = workout?.workout.routineId;
+    if (workout == null || routineId == null) return const [];
+    if (workout.workout.endedAt == null) return const [];
+    final routine = await loadFullRoutine(routineId);
+    if (routine == null || !routine.routine.suggestsNewTargets) return const [];
+    if (await _hasLaterFinishedWorkout(workout.workout)) return const [];
+    return suggestTargetsFor(workout, routine);
+  }
+
+  Future<bool> _hasLaterFinishedWorkout(Workout workout) async {
+    final later =
+        await (select(workouts)
+              ..where(
+                (t) =>
+                    t.routineId.equals(workout.routineId!) &
+                    t.startedAt.isBiggerThanValue(workout.startedAt) &
+                    t.endedAt.isNotNull() &
+                    t.deletedAt.isNull(),
+              )
+              ..limit(1))
+            .get();
+    return later.isNotEmpty;
+  }
+
+  /// Writes [to] over the targets of the suggestion's exercise and returns
+  /// true, or writes nothing and returns false when its planned sets are no
+  /// longer exactly [from]. Both maps go by planned set id.
+  Future<bool> replaceTargets(
+    TargetSuggestion suggestion, {
+    required Map<String, TargetValues> from,
+    required Map<String, TargetValues> to,
+  }) => transaction(() async {
+    final routine = await loadFullRoutine(suggestion.routineId);
+    final slot = routine?.exercises
+        .where((e) => e.routineExercise.syncId == suggestion.routineExerciseId)
+        .firstOrNull;
+    if (slot == null) return false;
+    final current = {
+      for (final t in slot.targetsOf(suggestion.exerciseId)) t.syncId: t.values,
     };
-    final out = <WorkoutImprovement>[];
-    for (final we in wes) {
-      final reId = we.routineExerciseId;
-      if (reId == null) continue;
-      final re = await (select(
-        routineExercises,
-      )..where((t) => t.syncId.equals(reId))).getSingleOrNull();
-      if (re == null) continue;
-      List<PlannedSet> primaryPs = const [];
-      List<AlternativePlannedSet> altPs = const [];
-      bool useAlt = false;
-      if (we.exerciseId == re.exerciseId) {
-        primaryPs = await (select(plannedSets)
-              ..where((t) => t.routineExerciseId.equals(re.syncId))
-              ..orderBy([(t) => OrderingTerm.asc(t.setIndex)]))
-            .get();
-      } else if (we.exerciseId != null) {
-        final altRow = await (select(routineExerciseAlternatives)..where(
-              (t) =>
-                  t.routineExerciseId.equals(re.syncId) &
-                  t.exerciseId.equals(we.exerciseId!),
-            ))
-            .getSingleOrNull();
-        if (altRow == null) continue;
-        altPs = await (select(alternativePlannedSets)
-              ..where((t) => t.alternativeId.equals(altRow.syncId))
-              ..orderBy([(t) => OrderingTerm.asc(t.setIndex)]))
-            .get();
-        if (altPs.isEmpty) continue;
-        useAlt = true;
+    if (!sameTargets(current, from)) return false;
+    for (final id in current.keys) {
+      if (slot.holdsAsPrimary(suggestion.exerciseId)) {
+        await _writePlannedSet(id, to[id]!);
       } else {
-        continue;
-      }
-      final wSets = await (select(workoutSets)
-            ..where((t) => t.workoutExerciseId.equals(we.syncId))
-            ..orderBy([(t) => OrderingTerm.asc(t.setIndex)]))
-          .get();
-      for (final ws in wSets) {
-        final c = completionByWorkoutSet[ws.syncId];
-        if (c == null) continue;
-        int? tReps;
-        double? tWeight;
-        int? tSeconds;
-        String targetPsId;
-        if (useAlt) {
-          final ps = altPs
-              .where((p) => p.setIndex == ws.setIndex)
-              .firstOrNull;
-          if (ps == null) continue;
-          tReps = ps.targetReps;
-          tWeight = ps.targetWeightKg;
-          tSeconds = ps.targetSeconds;
-          targetPsId = ps.syncId;
-        } else {
-          final ps = primaryPs
-              .where((p) => p.setIndex == ws.setIndex)
-              .firstOrNull;
-          if (ps == null) continue;
-          tReps = ps.targetReps;
-          tWeight = ps.targetWeightKg;
-          tSeconds = ps.targetSeconds;
-          targetPsId = ps.syncId;
-        }
-        final improved = _isImprovement(
-          kind: we.kind,
-          targetReps: tReps,
-          targetWeightKg: tWeight,
-          targetSeconds: tSeconds,
-          actualReps: c.actualReps,
-          actualWeightKg: c.actualWeightKg,
-          actualSeconds: c.actualSeconds,
-        );
-        if (!improved) continue;
-        out.add(
-          WorkoutImprovement(
-            exerciseName: we.exerciseName,
-            kind: we.kind,
-            setIndex: ws.setIndex,
-            targetPlannedSetId: targetPsId,
-            targetIsAlternative: useAlt,
-            oldReps: tReps,
-            oldWeightKg: tWeight,
-            oldSeconds: tSeconds,
-            newReps: c.actualReps,
-            newWeightKg: c.actualWeightKg,
-            newSeconds: c.actualSeconds,
-          ),
-        );
+        await _writeAlternativePlannedSet(id, to[id]!);
       }
     }
-    return out;
-  }
+    await _bumpRoutineVersion(suggestion.routineId);
+    return true;
+  });
 
-  bool _isImprovement({
-    required String kind,
-    required int? targetReps,
-    required double? targetWeightKg,
-    required int? targetSeconds,
-    required int? actualReps,
-    required double? actualWeightKg,
-    required int? actualSeconds,
-  }) {
-    if (kind == exerciseKindTime) {
-      if (targetSeconds == null || actualSeconds == null) return false;
-      return actualSeconds > targetSeconds;
-    }
-    if (targetReps == null ||
-        targetWeightKg == null ||
-        actualReps == null ||
-        actualWeightKg == null) {
-      return false;
-    }
-    if (actualReps < targetReps || actualWeightKg < targetWeightKg) return false;
-    return actualReps > targetReps || actualWeightKg > targetWeightKg;
-  }
+  Future<void> _writePlannedSet(String id, TargetValues target) =>
+      (update(plannedSets)..where((t) => t.syncId.equals(id))).write(
+        PlannedSetsCompanion(
+          targetReps: Value(target.reps),
+          targetWeightKg: Value(target.weightKg),
+          targetSeconds: Value(target.seconds),
+          targetParams: Value(target.params),
+        ),
+      );
 
-  /// Promote every outstanding improvement in [workoutId] to its routine
-  /// planned set. Idempotent — once applied, the same call returns an empty
-  /// improvement list and is a no-op.
-  Future<void> applyWorkoutImprovements(String workoutId) async {
-    final improvements = await findWorkoutImprovements(workoutId);
-    if (improvements.isEmpty) return;
-    await transaction(() async {
-      for (final imp in improvements) {
-        if (imp.targetIsAlternative) {
-          final existing = await (select(alternativePlannedSets)
-                ..where((t) => t.syncId.equals(imp.targetPlannedSetId)))
-              .getSingle();
-          await updateAlternativePlannedSet(
-            id: imp.targetPlannedSetId,
-            targetReps: imp.newReps,
-            targetWeightKg: imp.newWeightKg,
-            targetSeconds: imp.newSeconds,
-            targetParams: existing.targetParams,
-          );
-        } else {
-          final existing = await (select(plannedSets)
-                ..where((t) => t.syncId.equals(imp.targetPlannedSetId)))
-              .getSingle();
-          await updatePlannedSet(
-            id: imp.targetPlannedSetId,
-            targetReps: imp.newReps,
-            targetWeightKg: imp.newWeightKg,
-            targetSeconds: imp.newSeconds,
-            targetParams: existing.targetParams,
-          );
-        }
-      }
-    });
-  }
+  Future<void> _writeAlternativePlannedSet(String id, TargetValues target) =>
+      (update(alternativePlannedSets)..where((t) => t.syncId.equals(id))).write(
+        AlternativePlannedSetsCompanion(
+          targetReps: Value(target.reps),
+          targetWeightKg: Value(target.weightKg),
+          targetSeconds: Value(target.seconds),
+          targetParams: Value(target.params),
+        ),
+      );
 
   /// Watch all completions for a workout, indexed by workoutSetId for fast
   /// lookup from the watch run page.
@@ -2128,7 +2149,7 @@ class AppDatabase extends _$AppDatabase {
   /// This one is the editor's "actually, that was dumbbell press": the sets
   /// already record what happened, so rewriting their targets would be wrong.
   ///
-  /// `routineExerciseId` is left alone. It is safe: [findWorkoutImprovements]
+  /// `routineExerciseId` is left alone. It is safe: [findTargetSuggestions]
   /// skips any slot whose exercise is neither the routine's primary nor one of
   /// its registered alternatives, so a substitute can't have its actuals
   /// promoted onto the original exercise's targets.
