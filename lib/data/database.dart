@@ -382,6 +382,9 @@ class FullWorkout {
   final Workout workout;
   final Routine? routine;
   final List<FullWorkoutExercise> exercises;
+
+  bool get hasLoggedSet =>
+      exercises.any((e) => e.sets.any((s) => s.completion != null));
 }
 
 class FullWorkoutExercise {

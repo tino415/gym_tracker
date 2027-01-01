@@ -210,10 +210,13 @@ class WorkoutBridge {
   /// the test. Integration tests set this true before pumping the widget tree.
   static bool debugSkipPlatformCalls = false;
 
+  /// Lets a host test that mocks the channel see the calls.
+  static bool debugCallPlatformInTests = false;
+
   /// Whether to no-op platform calls: host `flutter test` (via `FLUTTER_TEST`)
   /// or an integration test that opted in via [debugSkipPlatformCalls].
   static bool get _skipPlatformCalls =>
-      _flutterTestEnv || debugSkipPlatformCalls;
+      (_flutterTestEnv && !debugCallPlatformInTests) || debugSkipPlatformCalls;
 
   /// `flutter test` sets the `FLUTTER_TEST` env var. Skipping platform calls
   /// here means the run-page widget tests don't need to mock the channel.

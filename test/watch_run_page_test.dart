@@ -1,13 +1,19 @@
+import 'package:drift/drift.dart'
+    show ApplyInterceptor, QueryExecutor, QueryInterceptor;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gym_tracker/data/database.dart';
 import 'package:gym_tracker/data/providers.dart';
+import 'package:gym_tracker/sync/workout_bridge.dart';
+import 'package:gym_tracker/watch/active_countdown_store.dart';
 import 'package:gym_tracker/watch/watch_app.dart';
 import 'package:gym_tracker/watch/watch_run_page.dart';
 import 'package:gym_tracker/watch/watch_workout_done_page.dart';
 import 'package:gym_tracker/watch/widgets/round_safe_area.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Build a routine described as `[(name, kind, [(reps?, kg?, sec?)], group?)]`
 /// and return the loaded FullRoutine. Quick fixture helper.
@@ -38,6 +44,22 @@ Future<FullRoutine> _seedRoutine(
   }
   final full = await db.loadFullRoutine(routine.syncId);
   return full!;
+}
+
+class _SlowHeartRateReads extends QueryInterceptor {
+  static const delay = Duration(seconds: 5);
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    if (statement.contains('heart_rate_samples')) {
+      await Future<void>.delayed(delay);
+    }
+    return super.runSelect(executor, statement, args);
+  }
 }
 
 class _ExerciseFixture {
@@ -71,18 +93,71 @@ Future<void> _pumpRun(
   bool round = false,
 }) async {
   await tester.pumpWidget(
-    ProviderScope(
-      overrides: [databaseProvider.overrideWithValue(db)],
-      child: MaterialApp(
-        theme: watchTheme(),
-        builder: (context, child) =>
-            WatchShapeScope(isRound: round, child: child!),
-        home: WatchRunPage(routine: routine),
-      ),
-    ),
+    _watchApp(db: db, round: round, home: WatchRunPage(routine: routine)),
   );
   await tester.pumpAndSettle();
 }
+
+Widget _watchApp({
+  required AppDatabase db,
+  required Widget home,
+  bool round = false,
+}) => ProviderScope(
+  overrides: [databaseProvider.overrideWithValue(db)],
+  child: MaterialApp(
+    theme: watchTheme(),
+    builder: (context, child) => WatchShapeScope(isRound: round, child: child!),
+    home: home,
+  ),
+);
+
+/// Takes 120 ms of the fake clock. Never settles: the countdown it may restore
+/// keeps a ticker running.
+Future<void> _pumpResume(
+  WidgetTester tester, {
+  required AppDatabase db,
+  required String workoutId,
+}) async {
+  await tester.pumpWidget(
+    _watchApp(db: db, home: WatchRunPage(resumeWorkoutId: workoutId)),
+  );
+  for (var i = 0; i < 6; i++) {
+    await tester.pump(const Duration(milliseconds: 20));
+  }
+}
+
+Future<void> _closeAppFor(WidgetTester tester, Duration duration) async {
+  await tester.pumpWidget(const SizedBox());
+  await tester.pump(duration);
+}
+
+String? Function() _trackArmedBuzz() {
+  String? armedKind;
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  const method = MethodChannel('gym_tracker/workout/method');
+  const events = MethodChannel('gym_tracker/workout/events');
+  WorkoutBridge.debugCallPlatformInTests = true;
+  messenger.setMockMethodCallHandler(events, (_) async => null);
+  messenger.setMockMethodCallHandler(method, (call) async {
+    switch (call.method) {
+      case 'setTimer':
+        armedKind = (call.arguments as Map)['kind'] as String;
+      case 'clearTimer' || 'stop':
+        armedKind = null;
+    }
+    return null;
+  });
+  addTearDown(() {
+    WorkoutBridge.debugCallPlatformInTests = false;
+    messenger.setMockMethodCallHandler(events, null);
+    messenger.setMockMethodCallHandler(method, null);
+  });
+  return () => armedKind;
+}
+
+Future<String> _onlyWorkoutId(AppDatabase db) async =>
+    (await db.select(db.workouts).getSingle()).syncId;
 
 Future<void> editValue(
   WidgetTester tester,
@@ -103,6 +178,8 @@ Future<void> editValue(
 }
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
   group('Watch run page — basic flow', () {
     testWidgets('Start button creates the workout and reveals the set view',
         (tester) async {
@@ -1103,6 +1180,7 @@ void main() {
       final routine = await _seedRoutine(
         db,
         name: 'Skip ex',
+        restSeconds: 0,
         exercises: const [
           _ExerciseFixture(
             name: 'Bench',
@@ -1115,6 +1193,8 @@ void main() {
       );
       await _pumpRun(tester, db: db, routine: routine);
       await tester.tap(find.widgetWithText(FilledButton, 'Start'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
       await tester.pumpAndSettle();
 
       final skipEx = find.widgetWithText(OutlinedButton, 'Skip exercise');
@@ -1131,7 +1211,6 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      // Both sets skipped → the workout is complete. Swipe back to the list;
       // Every set is done or skipped, so Finish needs no confirmation.
       await _openListAndTapFinish(tester);
       expect(find.text('Finish workout?'), findsNothing);
@@ -1200,6 +1279,8 @@ void main() {
       );
       await _pumpRun(tester, db: db, routine: routine);
       await tester.tap(find.widgetWithText(FilledButton, 'Start'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
       await tester.pumpAndSettle();
 
       await _openListAndTapFinish(tester);
@@ -1388,6 +1469,608 @@ void main() {
 
       expect(find.widgetWithText(ActionChip, '85 kg'), findsOneWidget);
       expect(find.text('Last: 4 × 85 kg'), findsOneWidget);
+    });
+  });
+
+  group('Watch run page — reopening', () {
+    Future<void> startPlank(
+      WidgetTester tester,
+      AppDatabase db, {
+      List<_SetFixture> sets = const [_SetFixture(seconds: 30)],
+    }) async {
+      await _pumpRun(
+        tester,
+        db: db,
+        routine: await _seedRoutine(
+          db,
+          name: 'Core',
+          exercises: [
+            _ExerciseFixture(name: 'Plank', kind: exerciseKindTime, sets: sets),
+          ],
+        ),
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Start'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> tapStartHold(WidgetTester tester) async {
+      await tester.tap(find.widgetWithText(FilledButton, 'Start').last);
+      await tester.pump();
+    }
+
+    Future<void> startSquats(
+      WidgetTester tester,
+      AppDatabase db, {
+      required int restSeconds,
+    }) async {
+      await _pumpRun(
+        tester,
+        db: db,
+        routine: await _seedRoutine(
+          db,
+          name: 'Legs',
+          restSeconds: restSeconds,
+          exercises: const [
+            _ExerciseFixture(
+              name: 'Squat',
+              sets: [
+                _SetFixture(reps: 10, weight: 80),
+                _SetFixture(reps: 10, weight: 80),
+                _SetFixture(reps: 10, weight: 80),
+              ],
+            ),
+          ],
+        ),
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Start'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('Resume with no countdown opens on the first unlogged set',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await startSquats(tester, db, restSeconds: 0);
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+      await tester.pumpAndSettle();
+      await _closeAppFor(tester, const Duration(seconds: 5));
+
+      await _pumpResume(tester, db: db, workoutId: await _onlyWorkoutId(db));
+
+      expect(find.text('2/3'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Done'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a hold reopens with the seconds the app was gone counted',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await startPlank(tester, db);
+      await tapStartHold(tester);
+      await tester.pump(const Duration(seconds: 2));
+      await _closeAppFor(tester, const Duration(seconds: 5));
+
+      await _pumpResume(tester, db: db, workoutId: await _onlyWorkoutId(db));
+
+      expect(find.text('23s'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Pause'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a hold reopens on its own set with its raised target',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await startPlank(
+        tester,
+        db,
+        sets: const [_SetFixture(seconds: 30), _SetFixture(seconds: 30)],
+      );
+      await tester.tap(find.byTooltip('Next set'));
+      await tester.pumpAndSettle();
+      await tapStartHold(tester);
+      await tester.pump(const Duration(seconds: 2));
+      await editValue(tester, find.text('28s'));
+      await _closeAppFor(tester, const Duration(seconds: 5));
+
+      await _pumpResume(tester, db: db, workoutId: await _onlyWorkoutId(db));
+
+      expect(find.text('2/2'), findsOneWidget);
+      expect(find.text('/35'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Pause'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a hold past its target reopens in overtime and logs it',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await startPlank(tester, db);
+      await tapStartHold(tester);
+      await tester.pump(const Duration(seconds: 2));
+      await _closeAppFor(tester, const Duration(seconds: 33));
+
+      await _pumpResume(tester, db: db, workoutId: await _onlyWorkoutId(db));
+
+      expect(find.text('-5s'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+      await tester.pump();
+      final completions = await db.select(db.setCompletions).get();
+      expect(completions.single.actualSeconds, 35);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a reopened hold logs its target right at the buzz',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await startPlank(tester, db);
+      await tapStartHold(tester);
+      await _closeAppFor(tester, const Duration(milliseconds: 29500));
+      await _pumpResume(tester, db: db, workoutId: await _onlyWorkoutId(db));
+      expect(find.text('1s'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+      await tester.pump();
+
+      final completions = await db.select(db.setCompletions).get();
+      expect(completions.single.actualSeconds, 30);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a hold over ten minutes past its target starts fresh',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await startPlank(tester, db);
+      await tapStartHold(tester);
+      await _closeAppFor(tester, const Duration(minutes: 11));
+
+      await _pumpResume(tester, db: db, workoutId: await _onlyWorkoutId(db));
+
+      expect(find.text('30s'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Start'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a rest reopens on the rest face', (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await startSquats(tester, db, restSeconds: 60);
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 10));
+      await _closeAppFor(tester, Duration.zero);
+
+      await _pumpResume(tester, db: db, workoutId: await _onlyWorkoutId(db));
+
+      expect(find.text('Rest'), findsOneWidget);
+      expect(find.text('50s'), findsOneWidget);
+      expect(find.text('Up next: Squat'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 50));
+      await tester.pump();
+      expect(find.text('Rest'), findsNothing);
+      expect(find.text('2/3'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a rest that ended while closed reopens on the set after it',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await startSquats(tester, db, restSeconds: 60);
+      await tester.tap(find.byTooltip('Next set'));
+      await tester.pumpAndSettle();
+      expect(find.text('2/3'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+      await tester.pump();
+      await _closeAppFor(tester, const Duration(seconds: 90));
+
+      await _pumpResume(tester, db: db, workoutId: await _onlyWorkoutId(db));
+
+      expect(find.text('3/3'), findsOneWidget);
+      expect(find.text('Rest'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a rest left by going back still buzzes at its end',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final armed = _trackArmedBuzz();
+      await startSquats(tester, db, restSeconds: 60);
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+      await tester.pump();
+      expect(armed(), kTimerKindRest);
+
+      await _closeAppFor(tester, const Duration(seconds: 5));
+
+      expect(armed(), kTimerKindRest);
+    });
+
+    testWidgets('a hold left by going back still buzzes at its target',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final armed = _trackArmedBuzz();
+      await startPlank(tester, db);
+      await tapStartHold(tester);
+      expect(armed(), kTimerKindTime);
+
+      await _closeAppFor(tester, const Duration(seconds: 5));
+
+      expect(armed(), kTimerKindTime);
+    });
+
+    testWidgets('Resume drops the buzz of a rest whose next set is logged',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final armed = _trackArmedBuzz();
+      await startSquats(tester, db, restSeconds: 60);
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+      await tester.pump();
+      await _closeAppFor(tester, const Duration(seconds: 5));
+      final workoutId = await _onlyWorkoutId(db);
+      final sets = await db.select(db.workoutSets).get();
+      for (final set in sets) {
+        await db.upsertSetCompletion(
+          workoutId: workoutId,
+          workoutSetId: set.syncId,
+          actualReps: 10,
+        );
+      }
+
+      await _pumpResume(tester, db: db, workoutId: workoutId);
+
+      expect(armed(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('Resume keeps the buzz of a rest that ends just then',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final armed = _trackArmedBuzz();
+      await startSquats(tester, db, restSeconds: 60);
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+      await tester.pump();
+      await _closeAppFor(tester, const Duration(seconds: 60));
+
+      await _pumpResume(tester, db: db, workoutId: await _onlyWorkoutId(db));
+
+      expect(find.text('2/3'), findsOneWidget);
+      expect(armed(), kTimerKindRest);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('Resume arms the buzz of the restored rest', (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final armed = _trackArmedBuzz();
+      await startSquats(tester, db, restSeconds: 60);
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+      await tester.pump();
+      await _closeAppFor(tester, const Duration(seconds: 5));
+
+      await _pumpResume(tester, db: db, workoutId: await _onlyWorkoutId(db));
+
+      expect(armed(), kTimerKindRest);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('back from the reopened set shows the exercise list',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await startPlank(tester, db);
+      await _closeAppFor(tester, Duration.zero);
+      await _pumpResume(tester, db: db, workoutId: await _onlyWorkoutId(db));
+
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.widgetWithText(FilledButton, 'Finish'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
+  group('Watch run page — countdown behind a dialog', () {
+    const swipe = Duration(milliseconds: 300);
+    const dialogClose = Duration(milliseconds: 200);
+
+    // The countdown shows 58s of 60 or 28s of 30 from here on, for the 800 ms
+    // that opening the list and coming back take.
+    const justIntoTheThirdSecond = Duration(milliseconds: 2050);
+
+    Future<void> tapInList(WidgetTester tester, Finder action) async {
+      await tester.drag(find.byType(PageView), const Offset(500, 0));
+      await tester.pump();
+      await tester.pump(swipe);
+      await tester.ensureVisible(action);
+      await tester.pump();
+      await tester.tap(action);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(Dialog), findsOneWidget);
+    }
+
+    Future<void> cancelAndSwipeBack(WidgetTester tester) async {
+      await tester.tap(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byIcon(Icons.close),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(dialogClose);
+      await tester.drag(find.byType(PageView), const Offset(-500, 0));
+      await tester.pump();
+      await tester.pump(swipe);
+    }
+
+    Future<void> startWorkout(
+      WidgetTester tester,
+      AppDatabase db,
+      List<_ExerciseFixture> exercises,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(226, 226));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await _pumpRun(
+        tester,
+        db: db,
+        routine: await _seedRoutine(db, name: 'Legs', exercises: exercises),
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Start'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+      await tester.pump();
+    }
+
+    Future<void> startRest(WidgetTester tester, AppDatabase db) =>
+        startWorkout(tester, db, const [
+          _ExerciseFixture(
+            name: 'Squat',
+            rest: 60,
+            sets: [
+              _SetFixture(reps: 10, weight: 80),
+              _SetFixture(reps: 10, weight: 80),
+              _SetFixture(reps: 10, weight: 80),
+            ],
+          ),
+        ]);
+
+    final finish = find.widgetWithText(FilledButton, 'Finish');
+    final discard = find.widgetWithText(TextButton, 'Discard');
+
+    for (final (name, action) in [('Finish', finish), ('Discard', discard)]) {
+      testWidgets('a rest stands still while $name asks', (tester) async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        await startRest(tester, db);
+        await tester.pump(justIntoTheThirdSecond);
+        expect(find.text('58s'), findsOneWidget);
+
+        await tapInList(tester, action);
+        await tester.pump(const Duration(seconds: 90));
+        await cancelAndSwipeBack(tester);
+
+        expect(find.text('Rest'), findsOneWidget);
+        expect(find.text('58s'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.text('57s'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 57));
+        await tester.pump();
+        expect(find.text('Rest'), findsNothing);
+        expect(find.text('2/3'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('a hold stands still while $name asks', (tester) async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        await startWorkout(tester, db, const [
+          _ExerciseFixture(
+            name: 'Squat',
+            rest: 0,
+            sets: [_SetFixture(reps: 10, weight: 80)],
+          ),
+          _ExerciseFixture(
+            name: 'Plank',
+            kind: exerciseKindTime,
+            sets: [_SetFixture(seconds: 30)],
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Start').last);
+        await tester.pump();
+        await tester.pump(justIntoTheThirdSecond);
+        expect(find.text('28s'), findsOneWidget);
+
+        await tapInList(tester, action);
+        await tester.pump(const Duration(seconds: 90));
+        await cancelAndSwipeBack(tester);
+
+        expect(find.text('28s'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.text('27s'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('a confirmed $name forgets the running rest', (tester) async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        await startRest(tester, db);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString(ActiveCountdownStore.prefsKey), isNotNull);
+
+        await tapInList(tester, action);
+        await tester.tap(
+          find.descendant(
+            of: find.byType(Dialog),
+            matching: find.byIcon(Icons.check),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+
+        expect(prefs.getString(ActiveCountdownStore.prefsKey), isNull);
+        await tester.pumpWidget(const SizedBox());
+      });
+    }
+
+    Future<void> tapDoneOnRunningHoldBeforeItsHeartRateIsRead(
+      WidgetTester tester,
+      AppDatabase db,
+    ) async {
+      await startWorkout(tester, db, const [
+        _ExerciseFixture(
+          name: 'Squat',
+          rest: 0,
+          sets: [
+            _SetFixture(reps: 10, weight: 80),
+            _SetFixture(reps: 10, weight: 80),
+          ],
+        ),
+        _ExerciseFixture(
+          name: 'Plank',
+          kind: exerciseKindTime,
+          rest: 0,
+          sets: [_SetFixture(seconds: 30)],
+        ),
+      ]);
+      await tester.pump(_SlowHeartRateReads.delay);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Next set'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Start').last);
+      await tester.pump(const Duration(seconds: 1));
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+    }
+
+    testWidgets('a set logged while Finish asks leaves nothing to continue',
+        (tester) async {
+      final db = AppDatabase.forTesting(
+        NativeDatabase.memory().interceptWith(_SlowHeartRateReads()),
+      );
+      addTearDown(db.close);
+      await tapDoneOnRunningHoldBeforeItsHeartRateIsRead(tester, db);
+      await tapInList(tester, finish);
+      await tester.pump(_SlowHeartRateReads.delay);
+      await cancelAndSwipeBack(tester);
+
+      expect(tester.takeException(), isNull);
+      expect(await db.select(db.setCompletions).get(), hasLength(2));
+      expect(find.widgetWithText(FilledButton, 'Pause'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a hold logged while Finish is confirmed keeps its seconds',
+        (tester) async {
+      final db = AppDatabase.forTesting(
+        NativeDatabase.memory().interceptWith(_SlowHeartRateReads()),
+      );
+      addTearDown(db.close);
+      await tapDoneOnRunningHoldBeforeItsHeartRateIsRead(tester, db);
+      await tapInList(tester, finish);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byIcon(Icons.check),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(_SlowHeartRateReads.delay);
+
+      final completions = await db.select(db.setCompletions).get();
+      expect(completions.map((c) => c.actualSeconds), contains(1));
+      await tester.pump(_SlowHeartRateReads.delay);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
+  group('Watch run page — Finish waits for a logged set', () {
+    Future<void> openList(WidgetTester tester) async {
+      await tester.drag(find.byType(PageView), const Offset(500, 0));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> openSet(WidgetTester tester) async {
+      await tester.drag(find.byType(PageView), const Offset(-500, 0));
+      await tester.pumpAndSettle();
+    }
+
+    bool finishIsLive(WidgetTester tester) => tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Finish'))
+        .enabled;
+
+    Future<void> startBench(WidgetTester tester, AppDatabase db) async {
+      await _pumpRun(
+        tester,
+        db: db,
+        routine: await _seedRoutine(
+          db,
+          name: 'Push',
+          restSeconds: 0,
+          exercises: const [
+            _ExerciseFixture(
+              name: 'Bench',
+              sets: [
+                _SetFixture(reps: 5, weight: 60),
+                _SetFixture(reps: 5, weight: 60),
+              ],
+            ),
+          ],
+        ),
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Start'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('grey with nothing logged, live after a set, grey once unmarked',
+        (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await startBench(tester, db);
+
+      await openList(tester);
+      expect(finishIsLive(tester), isFalse);
+
+      await openSet(tester);
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+      await tester.pumpAndSettle();
+      await openList(tester);
+      expect(finishIsLive(tester), isTrue);
+
+      await openSet(tester);
+      await tester.tap(find.byTooltip('Previous set'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Done ✓'));
+      await tester.pumpAndSettle();
+      await openList(tester);
+      expect(finishIsLive(tester), isFalse);
+    });
+
+    testWidgets('grey with every set skipped', (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await startBench(tester, db);
+
+      for (var i = 0; i < 2; i++) {
+        final skipSet = find.widgetWithText(OutlinedButton, 'Skip set');
+        await tester.ensureVisible(skipSet);
+        await tester.pumpAndSettle();
+        await tester.tap(skipSet);
+        await tester.pumpAndSettle();
+      }
+
+      await openList(tester);
+      expect(finishIsLive(tester), isFalse);
     });
   });
 }
