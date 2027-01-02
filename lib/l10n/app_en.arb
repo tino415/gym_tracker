@@ -415,6 +415,33 @@
     }
   },
   "historyUndo": "Undo",
+  "historyEditTarget": "Edit",
+  "historyHideRow": "Hide",
+  "historyRowHidden": "{exercise} hidden",
+  "@historyRowHidden": {
+    "placeholders": {
+      "exercise": {
+        "type": "String"
+      }
+    }
+  },
+  "nextTargetTitle": "Target for next time",
+  "nextTargetAllSets": "All {count} sets",
+  "@nextTargetAllSets": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nextTargetSet": "Set {number}",
+  "@nextTargetSet": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
   "historyDismiss": "Dismiss",
   "historySecondsActual": "{seconds} s",
   "@historySecondsActual": {
