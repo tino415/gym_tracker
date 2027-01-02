@@ -12,6 +12,7 @@ import '../routines/set_editor_dialog.dart' show ChoiceParamField;
 import '../circuit_units.dart';
 import '../number_format.dart';
 import '../target_text.dart';
+import 'next_target_dialog.dart';
 
 class WorkoutDetailPage extends ConsumerStatefulWidget {
   const WorkoutDetailPage({
@@ -1128,15 +1129,27 @@ class _TargetSuggestionsCard extends ConsumerStatefulWidget {
 }
 
 /// Kept alive because the page's list drops a child scrolled far away, and the
-/// raised rows with their Undo live only here.
+/// raised and hidden rows with their Undo live only here.
 class _TargetSuggestionsCardState extends ConsumerState<_TargetSuggestionsCard>
     with AutomaticKeepAliveClientMixin {
   /// Persisted, because this widget is recreated whenever the page is reopened.
   static String _dismissKey(String workoutId) =>
       'improvements_dismissed_$workoutId';
 
+  static String _hiddenKey(String workoutId) =>
+      'improvements_hidden_$workoutId';
+
+  /// A slot keeps its id when its exercise is swapped.
+  static String _hiddenId(TargetSuggestion suggestion) =>
+      '${suggestion.routineExerciseId}/${suggestion.exerciseId}';
+
   List<TargetSuggestion> _suggestions = const [];
-  final Map<TargetSuggestion, TargetRaise> _raised = {};
+
+  /// The targets written into the routine from here, by planned set id.
+  final Map<TargetSuggestion, Map<String, TargetValues>> _raised = {};
+
+  Set<String> _hiddenBefore = const {};
+  final Set<String> _hiddenInThisVisit = {};
 
   /// Two quick taps would read the same web document, and the second write
   /// would drop the first.
@@ -1147,8 +1160,8 @@ class _TargetSuggestionsCardState extends ConsumerState<_TargetSuggestionsCard>
   /// The rows on screen may be out of date until the running load lands.
   bool _loading = false;
 
-  /// null while the persisted flag is still loading — render nothing rather
-  /// than flashing a card the user already dismissed.
+  /// null while the persisted choices are still loading — render nothing rather
+  /// than flashing a card or a row the user already put away.
   bool? _dismissed;
 
   @override
@@ -1158,7 +1171,7 @@ class _TargetSuggestionsCardState extends ConsumerState<_TargetSuggestionsCard>
   void initState() {
     super.initState();
     _loadSuggestions();
-    _loadDismissed();
+    _loadPutAway();
   }
 
   @override
@@ -1168,26 +1181,33 @@ class _TargetSuggestionsCardState extends ConsumerState<_TargetSuggestionsCard>
       _dismissed = null;
       _suggestions = const [];
       _raised.clear();
-      _loadDismissed();
+      _hiddenBefore = const {};
+      _hiddenInThisVisit.clear();
+      _loadPutAway();
       _loadSuggestions();
     } else if (old.version != widget.version) {
       _loadSuggestions();
     }
   }
 
-  Future<void> _loadDismissed() async {
+  Future<void> _loadPutAway() async {
     final workoutId = widget.workoutId;
-    bool value = false;
+    bool dismissed = false;
+    Set<String> hidden = const {};
     try {
       final prefs = await SharedPreferences.getInstance();
-      value = prefs.getBool(_dismissKey(workoutId)) ?? false;
+      dismissed = prefs.getBool(_dismissKey(workoutId)) ?? false;
+      hidden = {...?prefs.getStringList(_hiddenKey(workoutId))};
     } catch (e, st) {
       // Prefs can be unavailable on some web builds; showing the card is the
       // safe failure (the user can dismiss again) — never block the page.
       debugPrint('target suggestions dismissal read failed: $e\n$st');
     }
     if (!mounted || workoutId != widget.workoutId) return;
-    setState(() => _dismissed = value);
+    setState(() {
+      _dismissed = dismissed;
+      _hiddenBefore = hidden;
+    });
   }
 
   Future<void> _dismiss() async {
@@ -1197,6 +1217,27 @@ class _TargetSuggestionsCardState extends ConsumerState<_TargetSuggestionsCard>
       await prefs.setBool(_dismissKey(widget.workoutId), true);
     } catch (e, st) {
       debugPrint('target suggestions dismissal write failed: $e\n$st');
+    }
+  }
+
+  void _hide(TargetSuggestion suggestion) {
+    setState(() => _hiddenInThisVisit.add(_hiddenId(suggestion)));
+    _saveHidden();
+  }
+
+  void _unhide(TargetSuggestion suggestion) {
+    setState(() => _hiddenInThisVisit.remove(_hiddenId(suggestion)));
+    _saveHidden();
+  }
+
+  Future<void> _saveHidden() async {
+    final key = _hiddenKey(widget.workoutId);
+    final hidden = [..._hiddenBefore, ..._hiddenInThisVisit];
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(key, hidden);
+    } catch (e, st) {
+      debugPrint('hidden target suggestions write failed: $e\n$st');
     }
   }
 
@@ -1220,16 +1261,34 @@ class _TargetSuggestionsCardState extends ConsumerState<_TargetSuggestionsCard>
   }
 
   Future<void> _raise(TargetSuggestion suggestion, TargetRaise raise) =>
-      _replaceTargets(
-        suggestion,
-        from: suggestion.current,
-        to: suggestion.raises[raise]!,
-        onReplaced: () => _raised[suggestion] = raise,
-      );
+      _writeNextTarget(suggestion, suggestion.raises[raise]!);
+
+  Future<void> _edit(TargetSuggestion suggestion) async {
+    final typed = await showNextTargetDialog(
+      context,
+      exerciseName: suggestion.exerciseName,
+      kind: suggestion.kind,
+      current: suggestion.current,
+    );
+    if (!mounted || typed == null || sameTargets(typed, suggestion.current)) {
+      return;
+    }
+    await _writeNextTarget(suggestion, typed);
+  }
+
+  Future<void> _writeNextTarget(
+    TargetSuggestion suggestion,
+    Map<String, TargetValues> target,
+  ) => _replaceTargets(
+    suggestion,
+    from: suggestion.current,
+    to: target,
+    onReplaced: () => _raised[suggestion] = target,
+  );
 
   Future<void> _undo(TargetSuggestion suggestion) => _replaceTargets(
     suggestion,
-    from: suggestion.raises[_raised[suggestion]]!,
+    from: _raised[suggestion]!,
     to: suggestion.current,
     onReplaced: () => _raised.remove(suggestion),
   );
@@ -1240,15 +1299,15 @@ class _TargetSuggestionsCardState extends ConsumerState<_TargetSuggestionsCard>
     required Map<String, TargetValues> to,
     required VoidCallback onReplaced,
   }) async {
-    final loadsBefore = _loads;
     setState(() => _writing = true);
     try {
       final replaced = await ref
           .read(routineRepositoryProvider)
           .replaceTargets(suggestion, from: from, to: to);
       if (!mounted) return;
-      if (_loads != loadsBefore) {
-        // The rows were read again meanwhile, maybe before this write.
+      if (_loading || !_suggestions.contains(suggestion)) {
+        // The rows were read again since this one was drawn, maybe before this
+        // write.
         await _loadSuggestions();
       } else if (replaced) {
         onReplaced();
@@ -1277,9 +1336,12 @@ class _TargetSuggestionsCardState extends ConsumerState<_TargetSuggestionsCard>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    if (_dismissed != false || _suggestions.isEmpty) {
-      return const SizedBox.shrink();
-    }
+    final rows = [
+      for (final suggestion in _suggestions)
+        if (!_hiddenBefore.contains(_hiddenId(suggestion))) suggestion,
+    ];
+    if (_dismissed != false || rows.isEmpty) return const SizedBox.shrink();
+    final enabled = !_writing && !_loading;
     final theme = Theme.of(context);
     final onCard = theme.colorScheme.onPrimaryContainer;
     return Card(
@@ -1291,20 +1353,28 @@ class _TargetSuggestionsCardState extends ConsumerState<_TargetSuggestionsCard>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              context.l10n.historyTargetsReached(_suggestions.length),
+              context.l10n.historyTargetsReached(rows.length),
               style: theme.textTheme.titleSmall?.copyWith(color: onCard),
             ),
             const SizedBox(height: 4),
-            for (final suggestion in _suggestions) ...[
-              if (suggestion != _suggestions.first)
+            for (final suggestion in rows) ...[
+              if (suggestion != rows.first)
                 Divider(height: 1, color: onCard.withValues(alpha: 0.13)),
-              _TargetSuggestionRow(
-                suggestion: suggestion,
-                raised: _raised[suggestion],
-                enabled: !_writing && !_loading,
-                onRaise: (raise) => _raise(suggestion, raise),
-                onUndo: () => _undo(suggestion),
-              ),
+              if (_hiddenInThisVisit.contains(_hiddenId(suggestion)))
+                _HiddenSuggestionRow(
+                  exerciseName: suggestion.exerciseName,
+                  onUndo: enabled ? () => _unhide(suggestion) : null,
+                )
+              else
+                _TargetSuggestionRow(
+                  suggestion: suggestion,
+                  raised: _raised[suggestion],
+                  enabled: enabled,
+                  onRaise: (raise) => _raise(suggestion, raise),
+                  onEdit: () => _edit(suggestion),
+                  onHide: () => _hide(suggestion),
+                  onUndo: () => _undo(suggestion),
+                ),
             ],
             Align(
               alignment: Alignment.centerRight,
@@ -1320,19 +1390,53 @@ class _TargetSuggestionsCardState extends ConsumerState<_TargetSuggestionsCard>
   }
 }
 
+class _HiddenSuggestionRow extends StatelessWidget {
+  const _HiddenSuggestionRow({
+    required this.exerciseName,
+    required this.onUndo,
+  });
+
+  final String exerciseName;
+  final VoidCallback? onUndo;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final onCard = Theme.of(context).colorScheme.onPrimaryContainer;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              l10n.historyRowHidden(exerciseName),
+              style: TextStyle(color: onCard.withValues(alpha: 0.85)),
+            ),
+          ),
+          TextButton(onPressed: onUndo, child: Text(l10n.historyUndo)),
+        ],
+      ),
+    );
+  }
+}
+
 class _TargetSuggestionRow extends StatelessWidget {
   const _TargetSuggestionRow({
     required this.suggestion,
     required this.raised,
     required this.enabled,
     required this.onRaise,
+    required this.onEdit,
+    required this.onHide,
     required this.onUndo,
   });
 
   final TargetSuggestion suggestion;
-  final TargetRaise? raised;
+  final Map<String, TargetValues>? raised;
   final bool enabled;
   final ValueChanged<TargetRaise> onRaise;
+  final VoidCallback onEdit;
+  final VoidCallback onHide;
   final VoidCallback onUndo;
 
   @override
@@ -1347,15 +1451,39 @@ class _TargetSuggestionRow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            suggestion.exerciseName,
-            style: theme.textTheme.bodyLarge?.copyWith(color: onCard),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      suggestion.exerciseName,
+                      style: theme.textTheme.bodyLarge?.copyWith(color: onCard),
+                    ),
+                    Text(_setsText(context, suggestion.current), style: small),
+                    if (done != null)
+                      Text(
+                        l10n.historyYouDid(_setsText(context, done)),
+                        style: small,
+                      ),
+                  ],
+                ),
+              ),
+              if (raised == null)
+                IconButton(
+                  onPressed: enabled ? onHide : null,
+                  tooltip: l10n.historyHideRow,
+                  color: onCard,
+                  iconSize: 20,
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close),
+                ),
+            ],
           ),
-          Text(_setsText(context, suggestion.current), style: small),
-          if (done != null)
-            Text(l10n.historyYouDid(_setsText(context, done)), style: small),
-          if (raised case final raise?)
-            _raisedLine(context, suggestion.raises[raise]!)
+          if (raised case final targets?)
+            _raisedLine(context, targets)
           else
             Wrap(
               spacing: 8,
@@ -1365,6 +1493,10 @@ class _TargetSuggestionRow extends StatelessWidget {
                     onPressed: enabled ? () => onRaise(raise) : null,
                     child: Text(_raiseLabel(context, raise)),
                   ),
+                TextButton(
+                  onPressed: enabled ? onEdit : null,
+                  child: Text(l10n.historyEditTarget),
+                ),
               ],
             ),
         ],
